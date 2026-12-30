@@ -51,6 +51,12 @@ public final class AutoCommands {
 
     private AutoCommands() {}
 
+    /** Puts the delays on the dashboard now, instead of when the first auto is selected. */
+    public static void publishDelays() {
+        START_DELAY.get();
+        BUMP_DELAY.get();
+    }
+
     /**
      * Builds an auto's command. It requires the drive the whole time, so disabling the robot always
      * ends it, and it stops the drive when canceled.

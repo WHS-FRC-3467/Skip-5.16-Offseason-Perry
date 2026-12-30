@@ -15,4 +15,6 @@ Systemcore, and has only been run in simulation.
 - **Autos**: ChoreoLib has no release for this WPILib yet, so `frc.lib.choreo` reads the `.traj` files itself.
   Choreo's Java code generation is turned off in `NeutralZoneAuto.chor` because it generates code for the old WPILib.
 - **Vision**: uses PhotonVision through the W8 library instead of the C2 submodule.
-- **Not ported**: the DCMP, WPI, and characterization autos that were not in `dev`'s auto chooser, SysId, and object detection.
+- **event_bob**: its changes are ported too. Its `WPI_C16782.traj` has unresolved merge conflicts, so `dev`'s copy is used.
+- **Dashboard**: 2027 publishes under `/Tunables` and `/Telemetry` instead of `/SmartDashboard`, so `elastic.json` was updated to match.
+- **Not ported**: SysId, object detection, and the WPI autos, which `event_bob` removed.

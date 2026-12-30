@@ -18,9 +18,14 @@ package frc.robot;
 import static org.wpilib.units.Units.Degrees;
 import static org.wpilib.units.Units.Inches;
 
+import frc.lib.util.GroupedChooser;
+import frc.robot.commands.autos.AutoCommands;
 import frc.robot.commands.autos.AutoUtil;
 import frc.robot.commands.autos.BAuto;
+import frc.robot.commands.autos.DcmpAuto;
+import frc.robot.commands.autos.DcmpAuto.Route;
 import frc.robot.commands.autos.FullNeutralAuto;
+import frc.robot.commands.autos.StationaryAuto;
 import java.io.IOException;
 import java.util.List;
 import java.util.Optional;
@@ -33,7 +38,6 @@ import org.wpilib.driverstation.MatchState;
 import org.wpilib.math.geometry.Pose2d;
 import org.wpilib.smartdashboard.Field2d;
 import org.wpilib.telemetry.Telemetry;
-import org.wpilib.tunable.Selectable;
 import org.wpilib.tunable.Tunables;
 import org.wpilib.util.Alert;
 import org.wpilib.util.Alert.Level;
@@ -46,7 +50,7 @@ public class AutoHandler {
     }
 
     private final GlobalPoseEstimator poseEstimator = GlobalPoseEstimator.getInstance();
-    private final Selectable<AutoUtil.Auto> autoChooser = new Selectable<>();
+    private final GroupedChooser<AutoUtil.Auto> autoChooser;
     private final Field2d previewField = new Field2d();
     private final Alert loadFailedAlert =
             new Alert("auto_trajectories_missing", "Auto trajectories missing, some autos are unavailable", Level.HIGH);
@@ -54,30 +58,39 @@ public class AutoHandler {
 
     private AutoUtil.Auto selectedAuto = null;
     private Command selectedAutoCommand = null;
+    private Command startedAutoCommand = null;
     private List<Pose2d> previewPoses = List.of();
     private Optional<Alliance> lastAlliance = Optional.empty();
 
     public AutoHandler(AutoUtil.AutoCtx autoContext) {
         this.autoContext = autoContext;
-        addAuto(() -> new BAuto(false));
-        addAuto(() -> new BAuto(true));
-        addAuto(FullNeutralAuto::new);
-        autoChooser.onChange((name, auto) -> select(auto));
-        Tunables.publish("Auto Choices", autoChooser);
+        autoChooser = new GroupedChooser<>("Auto Choices", this::select);
+        addAuto("Current", "B-Left", () -> new BAuto(false));
+        addAuto("Current", "B-Right", () -> new BAuto(true));
+        addAuto("Current", "FullNeutral-Left", FullNeutralAuto::new);
+        addAuto("Dcmp", "B-Left", () -> new DcmpAuto(Route.B, false));
+        addAuto("Dcmp", "B-Right", () -> new DcmpAuto(Route.B, true));
+        addAuto("Dcmp", "C1678Unsafe-Left", () -> new DcmpAuto(Route.C1678_UNSAFE, false));
+        addAuto("Dcmp", "C1678Unsafe-Right", () -> new DcmpAuto(Route.C1678_UNSAFE, true));
+        addAuto("Dcmp", "C1678Safe-Left", () -> new DcmpAuto(Route.C1678_SAFE, false));
+        addAuto("Dcmp", "C1678Safe-Right", () -> new DcmpAuto(Route.C1678_SAFE, true));
+        addAuto("Other", "None", StationaryAuto::none);
+        addAuto("Other", "Preload", StationaryAuto::preload);
+        addAuto("Other", "Wheel Radius Characterization", StationaryAuto::wheelRadiusCharacterization);
         Tunables.publish("Auto Preview", previewField);
+        AutoCommands.publishDelays();
     }
 
-    private void addAuto(AutoLoader loader) {
+    private void addAuto(String group, String name, AutoLoader loader) {
         try {
-            AutoUtil.Auto auto = loader.load();
-            autoChooser.add(auto.getName(), auto);
+            autoChooser.add(group, name, loader.load());
         } catch (IOException e) {
             loadFailedAlert.set(true);
             DriverStationErrors.reportError(e.toString(), e.getStackTrace());
         }
     }
 
-    /** Selects an auto and builds its command now, so that starting auto is quick. */
+    /** Selects an auto, or null for none, and builds its command now so that starting is quick. */
     void select(AutoUtil.Auto auto) {
         selectedAuto = auto;
         selectedAutoCommand = auto == null ? null : auto.create(autoContext);
@@ -87,15 +100,20 @@ public class AutoHandler {
     /** Schedules the auto to run if an auto has been selected */
     public void startAuto() {
         if (selectedAuto != null) {
-            poseEstimator.resetPose(selectedAuto.getPoses().getFirst());
-            Scheduler.getDefault().schedule(selectedAutoCommand);
+            List<Pose2d> poses = selectedAuto.getPoses();
+            if (!poses.isEmpty()) {
+                poseEstimator.resetPose(poses.getFirst());
+            }
+            startedAutoCommand = selectedAutoCommand;
+            Scheduler.getDefault().schedule(startedAutoCommand);
         }
     }
 
-    /** Cancels the auto if one is currently running */
+    /** Cancels the auto that was started, even if another one has been selected since */
     public void cancelAuto() {
-        if (selectedAutoCommand != null) {
-            Scheduler.getDefault().cancel(selectedAutoCommand);
+        if (startedAutoCommand != null) {
+            Scheduler.getDefault().cancel(startedAutoCommand);
+            startedAutoCommand = null;
         }
     }
 

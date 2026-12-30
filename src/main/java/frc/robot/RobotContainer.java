@@ -36,6 +36,7 @@ import frc.robot.subsystems.tower.Tower;
 import frc.robot.subsystems.tower.TowerConstants;
 import frc.robot.subsystems.vision.VisionConstants;
 import frc.robot.util.RobotSim;
+import java.util.function.DoubleSupplier;
 import lombok.Getter;
 import org.littletonrobotics.junction.AutoLogOutput;
 import org.wpilib.command3.Command;
@@ -116,10 +117,13 @@ public class RobotContainer {
     }
 
     private void configureDriverBindings() {
+        // Operator right bumper: full speed while held
+        Trigger fullSpeed = operatorController.rightBumper();
+        DoubleSupplier defaultScale = () -> fullSpeed.getAsBoolean() ? 1.0 : DEFAULT_DRIVE_SCALE;
         drive.setDefaultCommand(DriveCommands.joystickDrive(
                 drive,
-                () -> -controller.getLeftY() * DEFAULT_DRIVE_SCALE,
-                () -> -controller.getLeftX() * DEFAULT_DRIVE_SCALE,
+                () -> -controller.getLeftY() * defaultScale.getAsDouble(),
+                () -> -controller.getLeftX() * defaultScale.getAsDouble(),
                 () -> -controller.getRightX()));
 
         // Right trigger: shoot at the hub or feed, depending on where the robot is

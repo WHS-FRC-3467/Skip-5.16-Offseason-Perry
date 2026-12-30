@@ -40,7 +40,7 @@ public final class AutoUtil {
 
         /**
          * Returns the poses the auto drives through on the current alliance, starting with the pose the
-         * robot must be placed at. Never empty.
+         * robot must be placed at. Empty if the robot may start anywhere.
          */
         List<Pose2d> getPoses();
 

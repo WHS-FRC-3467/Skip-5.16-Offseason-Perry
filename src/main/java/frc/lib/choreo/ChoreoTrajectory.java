@@ -99,6 +99,8 @@ public record ChoreoTrajectory(String name, List<SwerveSample> samples, List<Eve
         List<Event> events = ((List<?>) root.get("events"))
                 .stream()
                         .map(o -> (Map<?, ?>) o)
+                        // A marker that was never placed on the path has no time to fire at
+                        .filter(e -> ((Map<?, ?>) e.get("from")).get("targetTimestamp") != null)
                         .map(e -> {
                             Map<?, ?> from = (Map<?, ?>) e.get("from");
                             return new Event(

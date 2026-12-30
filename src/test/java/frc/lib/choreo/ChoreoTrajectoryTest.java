@@ -16,9 +16,11 @@
 package frc.lib.choreo;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 
 import java.io.IOException;
+import java.nio.file.Files;
 import java.nio.file.Path;
 import java.util.List;
 import org.junit.jupiter.api.Test;
@@ -43,6 +45,20 @@ class ChoreoTrajectoryTest {
                 List.of("ExtendIntake", "Spinup"),
                 trajectory.events().stream().map(ChoreoTrajectory.Event::name).toList());
         assertEquals(4.105, trajectory.events().get(1).timestamp(), 1e-2);
+    }
+
+    @Test
+    void everyDeployedTrajectoryLoads() throws IOException {
+        try (var files = Files.list(Path.of("src/main/deploy/choreo"))) {
+            List<String> names = files.map(file -> file.getFileName().toString())
+                    .filter(file -> file.endsWith(".traj"))
+                    .map(file -> file.substring(0, file.length() - ".traj".length()))
+                    .toList();
+            assertFalse(names.isEmpty());
+            for (String name : names) {
+                assertFalse(load(name).samples().isEmpty(), name);
+            }
+        }
     }
 
     @Test

@@ -38,6 +38,9 @@ import org.wpilib.math.geometry.Pose3d;
  * converts them to standardized {@link CameraResult} records.
  */
 public class VisionIOPhotonVision implements VisionIO {
+    /** Limits the load on the coprocessor and the network. */
+    private static final int FPS_LIMIT = 30;
+
     protected final PhotonCamera photonCamera;
 
     /**
@@ -47,11 +50,13 @@ public class VisionIOPhotonVision implements VisionIO {
      */
     public VisionIOPhotonVision(CameraProperties cameraProperties) {
         this.photonCamera = new PhotonCamera(cameraProperties.name());
+        photonCamera.setFPSLimit(FPS_LIMIT);
     }
 
     /**
-     * Reads all unread results from PhotonVision, packs them as raw bytes with the magic prefix,
-     * and stores them in {@code inputs} for AdvantageKit logging and replay.
+     * Reads the newest unread result from PhotonVision, packs it as raw bytes, and stores it in
+     * {@code inputs} for AdvantageKit logging and replay. Older unread results are dropped to save
+     * processing time.
      */
     @Override
     public void updateInputs(VisionIOInputs inputs) {
@@ -66,6 +71,8 @@ public class VisionIOPhotonVision implements VisionIO {
         }
 
         var unreadResults = photonCamera.getAllUnreadResults();
+        // The newest result is last
+        unreadResults = unreadResults.subList(Math.max(0, unreadResults.size() - 1), unreadResults.size());
         int n = unreadResults.size();
         inputs.rawResults = new byte[n][];
         inputs.captureTimestampsUs = new long[n];

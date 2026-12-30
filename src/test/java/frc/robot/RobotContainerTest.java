@@ -26,6 +26,8 @@ import frc.lib.choreo.ChoreoTrajectory;
 import frc.lib.util.FieldUtil;
 import frc.robot.commands.autos.AutoUtil;
 import frc.robot.commands.autos.BAuto;
+import frc.robot.commands.autos.DcmpAuto;
+import frc.robot.commands.autos.StationaryAuto;
 import java.util.function.BooleanSupplier;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeAll;
@@ -73,6 +75,8 @@ class RobotContainerTest {
         driver.setLeftTrigger(0.0);
         driver.setXButton(false);
         operator.setYButton(false);
+        operator.setRightBumperButton(false);
+        driver.setLeftY(0.0);
         run(3);
         DriverStationSim.setEnabled(false);
         run(3);
@@ -221,6 +225,115 @@ class RobotContainerTest {
             robot.getAutoHandler().cancelAuto();
             run(5);
             assertFalse(isRunning(auto.getName()));
+        }
+    }
+
+    private static double fastestWithStickForward() throws InterruptedException {
+        poseEstimator.resetPose(new Pose2d(2.0, 2.0, Rotation2d.ZERO));
+        driver.setLeftY(-1.0);
+        double fastest = 0.0;
+        for (int i = 0; i < 75; i++) {
+            run(1);
+            fastest = Math.max(fastest, robot.drive.getChassisVelocities().vx);
+        }
+        driver.setLeftY(0.0);
+        run(40);
+        return fastest;
+    }
+
+    @Test
+    void operatorRightBumperGivesFullSpeed() throws InterruptedException {
+        double normal = fastestWithStickForward();
+        operator.setRightBumperButton(true);
+        double full = fastestWithStickForward();
+        operator.setRightBumperButton(false);
+        double after = fastestWithStickForward();
+        // The stick is squared, so a scale of 0.85 is 72% speed
+        assertEquals(0.85 * 0.85, normal / full, 0.06, normal + " of " + full);
+        assertEquals(normal, after, 0.2);
+    }
+
+    @Test
+    void preloadAutoShootsFromWhereverTheRobotIs() throws InterruptedException {
+        DriverStationSim.setEnabled(false);
+        enable(RobotMode.AUTONOMOUS, AllianceStationID.BLUE_1);
+        Pose2d start = new Pose2d(2.0, 3.0, Rotation2d.ZERO);
+        poseEstimator.resetPose(start);
+        robot.getAutoHandler().select(StationaryAuto.preload());
+        robot.getAutoHandler().startAuto();
+        run(2);
+        assertTrue(isRunning("Preload"));
+        runUntil("feeding", 6.0, RobotContainerTest::isFeeding);
+        assertEquals(0.0, poseEstimator.getEstimatedPose().getTranslation().getDistance(start.getTranslation()), 0.3);
+
+        // Selecting something else must not keep teleop from ending the auto
+        robot.getAutoHandler().select(null);
+        robot.getAutoHandler().cancelAuto();
+        run(3);
+        assertFalse(isRunning("Preload"));
+        robot.getAutoHandler().startAuto();
+        run(3);
+        assertFalse(isRunning("Preload"), "started an auto with none selected");
+    }
+
+    @Test
+    void wheelRadiusAutoSpinsInPlace() throws InterruptedException {
+        DriverStationSim.setEnabled(false);
+        enable(RobotMode.AUTONOMOUS, AllianceStationID.BLUE_1);
+        robot.getAutoHandler().select(StationaryAuto.wheelRadiusCharacterization());
+        robot.getAutoHandler().startAuto();
+        runUntil("spinning", 5.0, () -> robot.drive.getChassisVelocities().omega > 0.4);
+        robot.getAutoHandler().cancelAuto();
+        run(3);
+        assertFalse(isRunning("Wheel Radius Characterization"));
+    }
+
+    @Test
+    void dcmpAutoAlternatesItsPaths() throws Exception {
+        DriverStationSim.setEnabled(false);
+        enable(RobotMode.AUTONOMOUS, AllianceStationID.BLUE_1);
+        robot.getAutoHandler().select(new DcmpAuto(DcmpAuto.Route.B, false));
+        robot.getAutoHandler().startAuto();
+        Pose2d shootPose = AutoUtil.loadTrajectories(false, "DCMP_B1")
+                .getFirst()
+                .samples()
+                .getLast()
+                .pose();
+        for (int shot = 1; shot <= 2; shot++) {
+            runUntil("shot " + shot, 11.0, () -> isRunning("Auto Shoot"));
+            assertEquals(
+                    0.0,
+                    poseEstimator.getEstimatedPose().getTranslation().getDistance(shootPose.getTranslation()),
+                    0.3,
+                    "path " + shot + " did not end at the shooting pose");
+            runUntil("the path after shot " + shot, 7.0, () -> !isRunning("Auto Shoot"));
+            run(75);
+        }
+        assertTrue(isRunning("DCMP B Left"));
+        assertFalse(isRunning("Auto Shoot"));
+        robot.getAutoHandler().cancelAuto();
+    }
+
+    @Test
+    void c1678AutosFinishTheirFirstPathFromTheRightOnRed() throws Exception {
+        for (var route : new DcmpAuto.Route[] {DcmpAuto.Route.C1678_UNSAFE, DcmpAuto.Route.C1678_SAFE}) {
+            DriverStationSim.setEnabled(false);
+            enable(RobotMode.AUTONOMOUS, AllianceStationID.RED_1);
+            Pose2d end = FieldUtil.apply(AutoUtil.loadTrajectories(true, "DCMP_C16781")
+                    .getFirst()
+                    .samples()
+                    .getLast()
+                    .pose());
+            robot.getAutoHandler().select(new DcmpAuto(route, true));
+            robot.getAutoHandler().startAuto();
+            runUntil("the first shot of " + route, 10.0, () -> isRunning("Auto Shoot"));
+            assertEquals(
+                    0.0,
+                    poseEstimator.getEstimatedPose().getTranslation().getDistance(end.getTranslation()),
+                    0.3,
+                    route + " did not finish its first path");
+            robot.getAutoHandler().cancelAuto();
+            run(5);
         }
     }
 }
