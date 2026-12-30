@@ -16,14 +16,13 @@
 package frc.lib.util;
 
 import frc.robot.Constants;
-
-import org.littletonrobotics.junction.networktables.LoggedNetworkNumber;
-
 import java.util.Arrays;
 import java.util.HashMap;
 import java.util.Map;
 import java.util.function.Consumer;
 import java.util.function.DoubleSupplier;
+import org.wpilib.tunable.TunableDouble;
+import org.wpilib.tunable.Tunables;
 
 /**
  * Class for a tunable number. Gets value from dashboard in tuning mode, returns default if not or
@@ -36,7 +35,7 @@ public class LoggedTunableNumber implements DoubleSupplier {
     private final String key;
     private boolean hasDefault = false;
     private double defaultValue;
-    private LoggedNetworkNumber dashboardNumber;
+    private TunableDouble dashboardNumber;
     private Map<Integer, Double> lastHasChangedValues = new HashMap<>();
 
     /**
@@ -68,8 +67,8 @@ public class LoggedTunableNumber implements DoubleSupplier {
         if (!hasDefault) {
             hasDefault = true;
             this.defaultValue = defaultValue;
-            if (Constants.tuningMode) {
-                dashboardNumber = new LoggedNetworkNumber(key, defaultValue);
+            if (Constants.TUNING_MODE) {
+                dashboardNumber = Tunables.addDouble(key, defaultValue);
             }
         }
     }
@@ -83,7 +82,7 @@ public class LoggedTunableNumber implements DoubleSupplier {
         if (!hasDefault) {
             return 0.0;
         } else {
-            return Constants.tuningMode ? dashboardNumber.get() : defaultValue;
+            return Constants.TUNING_MODE ? dashboardNumber.get() : defaultValue;
         }
     }
 
@@ -115,11 +114,11 @@ public class LoggedTunableNumber implements DoubleSupplier {
      *     numbers in order inputted in method
      * @param tunableNumbers All tunable numbers to check
      */
-    public static void ifChanged(
-            int id, Consumer<double[]> action, LoggedTunableNumber... tunableNumbers) {
+    public static void ifChanged(int id, Consumer<double[]> action, LoggedTunableNumber... tunableNumbers) {
         if (Arrays.stream(tunableNumbers).anyMatch(tunableNumber -> tunableNumber.hasChanged(id))) {
-            action.accept(
-                    Arrays.stream(tunableNumbers).mapToDouble(LoggedTunableNumber::get).toArray());
+            action.accept(Arrays.stream(tunableNumbers)
+                    .mapToDouble(LoggedTunableNumber::get)
+                    .toArray());
         }
     }
 

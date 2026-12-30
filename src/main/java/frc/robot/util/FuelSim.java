@@ -1,33 +1,30 @@
 package frc.robot.util;
 
-import static edu.wpi.first.units.Units.Meters;
-import static edu.wpi.first.units.Units.MetersPerSecond;
-import static edu.wpi.first.units.Units.Radians;
+import static org.wpilib.units.Units.Meters;
+import static org.wpilib.units.Units.MetersPerSecond;
+import static org.wpilib.units.Units.Radians;
 
-import edu.wpi.first.math.MathUtil;
-import edu.wpi.first.math.geometry.Pose2d;
-import edu.wpi.first.math.geometry.Pose3d;
-import edu.wpi.first.math.geometry.Rotation2d;
-import edu.wpi.first.math.geometry.Rotation3d;
-import edu.wpi.first.math.geometry.Translation2d;
-import edu.wpi.first.math.geometry.Translation3d;
-import edu.wpi.first.math.kinematics.ChassisSpeeds;
-import edu.wpi.first.math.util.Units;
-import edu.wpi.first.networktables.IntegerPublisher;
-import edu.wpi.first.networktables.NetworkTableInstance;
-import edu.wpi.first.networktables.StructArrayPublisher;
-import edu.wpi.first.units.measure.Angle;
-import edu.wpi.first.units.measure.Distance;
-import edu.wpi.first.units.measure.LinearVelocity;
-import edu.wpi.first.wpilibj.Timer;
-
-import frc.robot.RobotState;
-
+import frc.robot.GlobalPoseEstimator;
 import java.util.ArrayList;
 import java.util.HashMap;
 import java.util.List;
 import java.util.function.BooleanSupplier;
 import java.util.function.Supplier;
+import org.wpilib.math.geometry.Pose2d;
+import org.wpilib.math.geometry.Pose3d;
+import org.wpilib.math.geometry.Rotation2d;
+import org.wpilib.math.geometry.Rotation3d;
+import org.wpilib.math.geometry.Translation2d;
+import org.wpilib.math.geometry.Translation3d;
+import org.wpilib.math.kinematics.ChassisVelocities;
+import org.wpilib.math.util.UnitConversions;
+import org.wpilib.networktables.IntegerPublisher;
+import org.wpilib.networktables.NetworkTableInstance;
+import org.wpilib.networktables.StructArrayPublisher;
+import org.wpilib.system.Timer;
+import org.wpilib.units.measure.Angle;
+import org.wpilib.units.measure.Distance;
+import org.wpilib.units.measure.LinearVelocity;
 
 /**
  * Simple 3D physics simulator for "fuel" (game pieces) used in simulation and testing.
@@ -61,11 +58,10 @@ public class FuelSim {
     // Drag coefficient of smooth sphere:
     // https://en.wikipedia.org/wiki/Drag_coefficient#/media/File:14ilf1l.svg
     protected static final double DRAG_COF = 0.47; // dimensionless
-    protected static final double DRAG_FORCE_FACTOR =
-            0.5 * AIR_DENSITY * DRAG_COF * FUEL_CROSS_AREA;
+    protected static final double DRAG_FORCE_FACTOR = 0.5 * AIR_DENSITY * DRAG_COF * FUEL_CROSS_AREA;
 
     protected static final int HOPPER_CAPACITY = 50;
-    protected static final double HOPPER_FLOOR_HEIGHT = Units.inchesToMeters(7);
+    protected static final double HOPPER_FLOOR_HEIGHT = UnitConversions.inchesToMeters(7);
     // NOTE: HOPPER_FLOOR_HEIGHT is an approximate placeholder because the height varies with
     // respect to distance from the shooter. This is the vertical distance (in meters) from
     // the carpet/field floor (z = 0 in this sim) to the
@@ -88,14 +84,10 @@ public class FuelSim {
         new Translation3d(FIELD_LENGTH - 5.18, TRENCH_WIDTH, TRENCH_HEIGHT),
         new Translation3d(FIELD_LENGTH - 5.18, FIELD_WIDTH - 1.57, TRENCH_HEIGHT),
         new Translation3d(4.61 - TRENCH_BAR_WIDTH / 2, 0, TRENCH_HEIGHT + TRENCH_BAR_HEIGHT),
+        new Translation3d(4.61 - TRENCH_BAR_WIDTH / 2, FIELD_WIDTH - 1.57, TRENCH_HEIGHT + TRENCH_BAR_HEIGHT),
+        new Translation3d(FIELD_LENGTH - 4.61 - TRENCH_BAR_WIDTH / 2, 0, TRENCH_HEIGHT + TRENCH_BAR_HEIGHT),
         new Translation3d(
-                4.61 - TRENCH_BAR_WIDTH / 2, FIELD_WIDTH - 1.57, TRENCH_HEIGHT + TRENCH_BAR_HEIGHT),
-        new Translation3d(
-                FIELD_LENGTH - 4.61 - TRENCH_BAR_WIDTH / 2, 0, TRENCH_HEIGHT + TRENCH_BAR_HEIGHT),
-        new Translation3d(
-                FIELD_LENGTH - 4.61 - TRENCH_BAR_WIDTH / 2,
-                FIELD_WIDTH - 1.57,
-                TRENCH_HEIGHT + TRENCH_BAR_HEIGHT),
+                FIELD_LENGTH - 4.61 - TRENCH_BAR_WIDTH / 2, FIELD_WIDTH - 1.57, TRENCH_HEIGHT + TRENCH_BAR_HEIGHT),
     };
 
     protected static final Translation3d[] FIELD_XZ_LINE_ENDS = {
@@ -111,22 +103,15 @@ public class FuelSim {
         new Translation3d(5.18, TRENCH_WIDTH + TRENCH_BLOCK_WIDTH, TRENCH_HEIGHT),
         new Translation3d(5.18, FIELD_WIDTH - 1.57 + TRENCH_BLOCK_WIDTH, TRENCH_HEIGHT),
         new Translation3d(FIELD_LENGTH - 3.96, TRENCH_WIDTH + TRENCH_BLOCK_WIDTH, TRENCH_HEIGHT),
+        new Translation3d(FIELD_LENGTH - 3.96, FIELD_WIDTH - 1.57 + TRENCH_BLOCK_WIDTH, TRENCH_HEIGHT),
         new Translation3d(
-                FIELD_LENGTH - 3.96, FIELD_WIDTH - 1.57 + TRENCH_BLOCK_WIDTH, TRENCH_HEIGHT),
-        new Translation3d(
-                4.61 + TRENCH_BAR_WIDTH / 2,
-                TRENCH_WIDTH + TRENCH_BLOCK_WIDTH,
-                TRENCH_HEIGHT + TRENCH_BAR_HEIGHT),
-        new Translation3d(
-                4.61 + TRENCH_BAR_WIDTH / 2, FIELD_WIDTH, TRENCH_HEIGHT + TRENCH_BAR_HEIGHT),
+                4.61 + TRENCH_BAR_WIDTH / 2, TRENCH_WIDTH + TRENCH_BLOCK_WIDTH, TRENCH_HEIGHT + TRENCH_BAR_HEIGHT),
+        new Translation3d(4.61 + TRENCH_BAR_WIDTH / 2, FIELD_WIDTH, TRENCH_HEIGHT + TRENCH_BAR_HEIGHT),
         new Translation3d(
                 FIELD_LENGTH - 4.61 + TRENCH_BAR_WIDTH / 2,
                 TRENCH_WIDTH + TRENCH_BLOCK_WIDTH,
                 TRENCH_HEIGHT + TRENCH_BAR_HEIGHT),
-        new Translation3d(
-                FIELD_LENGTH - 4.61 + TRENCH_BAR_WIDTH / 2,
-                FIELD_WIDTH,
-                TRENCH_HEIGHT + TRENCH_BAR_HEIGHT),
+        new Translation3d(FIELD_LENGTH - 4.61 + TRENCH_BAR_WIDTH / 2, FIELD_WIDTH, TRENCH_HEIGHT + TRENCH_BAR_HEIGHT),
     };
 
     /** Internal representation of a single fuel (ball) in the simulation. */
@@ -181,8 +166,7 @@ public class FuelSim {
          * @param lineEnd end point of the line in XZ coordinates (y ignored)
          */
         protected void handleXZLineCollision(Translation3d lineStart, Translation3d lineEnd) {
-            if (pos.getY() < lineStart.getY() || pos.getY() > lineEnd.getY())
-                return; // not within y range
+            if (pos.getY() < lineStart.getY() || pos.getY() > lineEnd.getY()) return; // not within y range
             // Convert into 2D
             Translation2d start2d = new Translation2d(lineStart.getX(), lineStart.getZ());
             Translation2d end2d = new Translation2d(lineEnd.getX(), lineEnd.getZ());
@@ -191,17 +175,14 @@ public class FuelSim {
 
             // Get closest point on line
             Translation2d projected =
-                    start2d.plus(
-                            lineVec.times(
-                                    pos2d.minus(start2d).dot(lineVec) / lineVec.getSquaredNorm()));
+                    start2d.plus(lineVec.times(pos2d.minus(start2d).dot(lineVec) / lineVec.getSquaredNorm()));
 
             if (projected.getDistance(start2d) + projected.getDistance(end2d) > lineVec.getNorm())
                 return; // projected point not on line
             double dist = pos2d.getDistance(projected);
             if (dist > FUEL_RADIUS) return; // not intersecting line
             // Back into 3D
-            Translation3d normal =
-                    new Translation3d(-lineVec.getY(), 0, lineVec.getX()).div(lineVec.getNorm());
+            Translation3d normal = new Translation3d(-lineVec.getY(), 0, lineVec.getX()).div(lineVec.getNorm());
 
             // Apply collision response
             pos = pos.plus(normal.times(FUEL_RADIUS - dist));
@@ -265,20 +246,15 @@ public class FuelSim {
             fuelCollideRectangle(
                     this,
                     new Translation3d(3.96, FIELD_WIDTH - 1.57, 0),
-                    new Translation3d(
-                            5.18, FIELD_WIDTH - 1.57 + TRENCH_BLOCK_WIDTH, TRENCH_HEIGHT));
+                    new Translation3d(5.18, FIELD_WIDTH - 1.57 + TRENCH_BLOCK_WIDTH, TRENCH_HEIGHT));
             fuelCollideRectangle(
                     this,
                     new Translation3d(FIELD_LENGTH - 5.18, TRENCH_WIDTH, 0),
-                    new Translation3d(
-                            FIELD_LENGTH - 3.96, TRENCH_WIDTH + TRENCH_BLOCK_WIDTH, TRENCH_HEIGHT));
+                    new Translation3d(FIELD_LENGTH - 3.96, TRENCH_WIDTH + TRENCH_BLOCK_WIDTH, TRENCH_HEIGHT));
             fuelCollideRectangle(
                     this,
                     new Translation3d(FIELD_LENGTH - 5.18, FIELD_WIDTH - 1.57, 0),
-                    new Translation3d(
-                            FIELD_LENGTH - 3.96,
-                            FIELD_WIDTH - 1.57 + TRENCH_BLOCK_WIDTH,
-                            TRENCH_HEIGHT));
+                    new Translation3d(FIELD_LENGTH - 3.96, FIELD_WIDTH - 1.57 + TRENCH_BLOCK_WIDTH, TRENCH_HEIGHT));
             fuelCollideRectangle(
                     this,
                     new Translation3d(4.61 - TRENCH_BAR_WIDTH / 2, 0, TRENCH_HEIGHT),
@@ -288,12 +264,8 @@ public class FuelSim {
                             TRENCH_HEIGHT + TRENCH_BAR_HEIGHT));
             fuelCollideRectangle(
                     this,
-                    new Translation3d(
-                            4.61 - TRENCH_BAR_WIDTH / 2, FIELD_WIDTH - 1.57, TRENCH_HEIGHT),
-                    new Translation3d(
-                            4.61 + TRENCH_BAR_WIDTH / 2,
-                            FIELD_WIDTH,
-                            TRENCH_HEIGHT + TRENCH_BAR_HEIGHT));
+                    new Translation3d(4.61 - TRENCH_BAR_WIDTH / 2, FIELD_WIDTH - 1.57, TRENCH_HEIGHT),
+                    new Translation3d(4.61 + TRENCH_BAR_WIDTH / 2, FIELD_WIDTH, TRENCH_HEIGHT + TRENCH_BAR_HEIGHT));
             fuelCollideRectangle(
                     this,
                     new Translation3d(FIELD_LENGTH - 4.61 - TRENCH_BAR_WIDTH / 2, 0, TRENCH_HEIGHT),
@@ -303,10 +275,7 @@ public class FuelSim {
                             TRENCH_HEIGHT + TRENCH_BAR_HEIGHT));
             fuelCollideRectangle(
                     this,
-                    new Translation3d(
-                            FIELD_LENGTH - 4.61 - TRENCH_BAR_WIDTH / 2,
-                            FIELD_WIDTH - 1.57,
-                            TRENCH_HEIGHT),
+                    new Translation3d(FIELD_LENGTH - 4.61 - TRENCH_BAR_WIDTH / 2, FIELD_WIDTH - 1.57, TRENCH_HEIGHT),
                     new Translation3d(
                             FIELD_LENGTH - 4.61 + TRENCH_BAR_WIDTH / 2,
                             FIELD_WIDTH,
@@ -412,8 +381,7 @@ public class FuelSim {
                 for (int j = row - 1; j <= row + 1; j++) {
                     if (i >= 0 && i < GRID_COLS && j >= 0 && j < GRID_ROWS) {
                         for (Fuel other : grid[i][j]) {
-                            if (fuel != other
-                                    && fuel.pos.getDistance(other.pos) < FUEL_RADIUS * 2) {
+                            if (fuel != other && fuel.pos.getDistance(other.pos) < FUEL_RADIUS * 2) {
                                 if (fuel.hashCode() < other.hashCode()) {
                                     handleFuelCollision(fuel, other);
                                 }
@@ -429,7 +397,7 @@ public class FuelSim {
     protected boolean running = false;
     protected boolean simulateAirResistance = false;
     protected Supplier<Pose2d> robotPoseSupplier = null;
-    protected Supplier<ChassisSpeeds> robotFieldSpeedsSupplier = null;
+    protected Supplier<ChassisVelocities> robotFieldSpeedsSupplier = null;
     protected double robotWidth; // size along the robot's y axis
     protected double robotLength; // size along the robot's x axis
     protected double bumperHeight;
@@ -456,18 +424,15 @@ public class FuelSim {
             }
         }
 
-        fuelPublisher =
-                NetworkTableInstance.getDefault()
-                        .getStructArrayTopic(tableKey + "/Fuel", Translation3d.struct)
-                        .publish();
-        fuelInHopperPublisher =
-                NetworkTableInstance.getDefault()
-                        .getStructArrayTopic(tableKey + "/FuelInHopper", Translation3d.struct)
-                        .publish();
-        fuelInHopperCountPublisher =
-                NetworkTableInstance.getDefault()
-                        .getIntegerTopic(tableKey + "/FuelInHopperCount")
-                        .publish();
+        fuelPublisher = NetworkTableInstance.getDefault()
+                .getStructArrayTopic(tableKey + "/Fuel", Translation3d.struct)
+                .publish();
+        fuelInHopperPublisher = NetworkTableInstance.getDefault()
+                .getStructArrayTopic(tableKey + "/FuelInHopper", Translation3d.struct)
+                .publish();
+        fuelInHopperCountPublisher = NetworkTableInstance.getDefault()
+                .getIntegerTopic(tableKey + "/FuelInHopperCount")
+                .publish();
     }
 
     /** Creates a new instance of FuelSim with log path "/Fuel Simulation" */
@@ -488,60 +453,22 @@ public class FuelSim {
         Translation3d center = new Translation3d(FIELD_LENGTH / 2, FIELD_WIDTH / 2, FUEL_RADIUS);
         for (int i = 0; i < 15; i++) {
             for (int j = 0; j < 6; j++) {
-                fuels.add(
-                        new Fuel(
-                                center.plus(
-                                        new Translation3d(
-                                                0.076 + 0.152 * j,
-                                                0.0254 + 0.076 + 0.152 * i,
-                                                0))));
-                fuels.add(
-                        new Fuel(
-                                center.plus(
-                                        new Translation3d(
-                                                -0.076 - 0.152 * j,
-                                                0.0254 + 0.076 + 0.152 * i,
-                                                0))));
-                fuels.add(
-                        new Fuel(
-                                center.plus(
-                                        new Translation3d(
-                                                0.076 + 0.152 * j,
-                                                -0.0254 - 0.076 - 0.152 * i,
-                                                0))));
-                fuels.add(
-                        new Fuel(
-                                center.plus(
-                                        new Translation3d(
-                                                -0.076 - 0.152 * j,
-                                                -0.0254 - 0.076 - 0.152 * i,
-                                                0))));
+                fuels.add(new Fuel(center.plus(new Translation3d(0.076 + 0.152 * j, 0.0254 + 0.076 + 0.152 * i, 0))));
+                fuels.add(new Fuel(center.plus(new Translation3d(-0.076 - 0.152 * j, 0.0254 + 0.076 + 0.152 * i, 0))));
+                fuels.add(new Fuel(center.plus(new Translation3d(0.076 + 0.152 * j, -0.0254 - 0.076 - 0.152 * i, 0))));
+                fuels.add(new Fuel(center.plus(new Translation3d(-0.076 - 0.152 * j, -0.0254 - 0.076 - 0.152 * i, 0))));
             }
         }
 
         // Depots
         for (int i = 0; i < 3; i++) {
             for (int j = 0; j < 4; j++) {
-                fuels.add(
-                        new Fuel(
-                                new Translation3d(
-                                        0.076 + 0.152 * j, 5.95 + 0.076 + 0.152 * i, FUEL_RADIUS)));
-                fuels.add(
-                        new Fuel(
-                                new Translation3d(
-                                        0.076 + 0.152 * j, 5.95 - 0.076 - 0.152 * i, FUEL_RADIUS)));
-                fuels.add(
-                        new Fuel(
-                                new Translation3d(
-                                        FIELD_LENGTH - 0.076 - 0.152 * j,
-                                        2.09 + 0.076 + 0.152 * i,
-                                        FUEL_RADIUS)));
-                fuels.add(
-                        new Fuel(
-                                new Translation3d(
-                                        FIELD_LENGTH - 0.076 - 0.152 * j,
-                                        2.09 - 0.076 - 0.152 * i,
-                                        FUEL_RADIUS)));
+                fuels.add(new Fuel(new Translation3d(0.076 + 0.152 * j, 5.95 + 0.076 + 0.152 * i, FUEL_RADIUS)));
+                fuels.add(new Fuel(new Translation3d(0.076 + 0.152 * j, 5.95 - 0.076 - 0.152 * i, FUEL_RADIUS)));
+                fuels.add(new Fuel(
+                        new Translation3d(FIELD_LENGTH - 0.076 - 0.152 * j, 2.09 + 0.076 + 0.152 * i, FUEL_RADIUS)));
+                fuels.add(new Fuel(
+                        new Translation3d(FIELD_LENGTH - 0.076 - 0.152 * j, 2.09 - 0.076 - 0.152 * i, FUEL_RADIUS)));
             }
         }
 
@@ -561,11 +488,9 @@ public class FuelSim {
 
     /** Adds array of `Translation3d`'s to NetworkTables at tableKey + "/Fuels" */
     public void logFuels() {
-        fuelPublisher.set(fuels.stream().map((fuel) -> fuel.pos).toArray(Translation3d[]::new));
+        fuelPublisher.set(fuels.stream().map(fuel -> fuel.pos).toArray(Translation3d[]::new));
         fuelInHopperPublisher.set(
-                hopperFuel.stream()
-                        .map((position) -> toFieldRelative(position))
-                        .toArray(Translation3d[]::new));
+                hopperFuel.stream().map(position -> toFieldRelative(position)).toArray(Translation3d[]::new));
     }
 
     /**
@@ -578,8 +503,7 @@ public class FuelSim {
         Pose2d robotPose = robotPoseSupplier.get();
         // Rotate the robot-relative X/Y by the robot heading and translate into field
         Translation2d fuelRotated =
-                new Translation2d(position.getX(), position.getY())
-                        .rotateBy(robotPose.getRotation());
+                new Translation2d(position.getX(), position.getY()).rotateBy(robotPose.getRotation());
         double fieldX = robotPose.getX() + fuelRotated.getX();
         double fieldY = robotPose.getY() + fuelRotated.getY();
         return new Translation3d(fieldX, fieldY, position.getZ());
@@ -628,14 +552,14 @@ public class FuelSim {
      * @param length from front to back (x-axis)
      * @param bumperHeight from the ground
      * @param poseSupplier supplier for the robot pose
-     * @param fieldSpeedsSupplier field-relative `ChassisSpeeds` supplier
+     * @param fieldSpeedsSupplier field-relative `ChassisVelocities` supplier
      */
     public void registerRobot(
             double width,
             double length,
             double bumperHeight,
             Supplier<Pose2d> poseSupplier,
-            Supplier<ChassisSpeeds> fieldSpeedsSupplier) {
+            Supplier<ChassisVelocities> fieldSpeedsSupplier) {
         this.robotPoseSupplier = poseSupplier;
         this.robotFieldSpeedsSupplier = fieldSpeedsSupplier;
         this.robotWidth = width;
@@ -650,14 +574,14 @@ public class FuelSim {
      * @param length from front to back (x-axis)
      * @param bumperHeight from the ground
      * @param poseSupplier supplier for the robot pose
-     * @param fieldSpeedsSupplier field-relative `ChassisSpeeds` supplier
+     * @param fieldSpeedsSupplier field-relative `ChassisVelocities` supplier
      */
     public void registerRobot(
             Distance width,
             Distance length,
             Distance bumperHeight,
             Supplier<Pose2d> poseSupplier,
-            Supplier<ChassisSpeeds> fieldSpeedsSupplier) {
+            Supplier<ChassisVelocities> fieldSpeedsSupplier) {
         this.robotPoseSupplier = poseSupplier;
         this.robotFieldSpeedsSupplier = fieldSpeedsSupplier;
         this.robotWidth = width.in(Meters);
@@ -713,7 +637,7 @@ public class FuelSim {
     public void setHopperFuel(int numFuel) {
         int previousAmount = getHeldFuel();
         // Clamp the new set amount of fuel
-        int amountFuel = MathUtil.clamp(numFuel, 0, HOPPER_CAPACITY);
+        int amountFuel = Math.clamp(numFuel, 0, HOPPER_CAPACITY);
         if (amountFuel < previousAmount) {
             for (int i = amountFuel; i < previousAmount; i++) {
                 hopperFuel.remove(hopperFuel.size() - 1);
@@ -757,10 +681,9 @@ public class FuelSim {
      * push the ball out, and applies velocity impulses based on restitution and robot velocity.
      */
     protected void handleRobotCollision(Fuel fuel, Pose2d robot, Translation2d robotVel) {
-        Translation2d relativePos =
-                new Pose2d(fuel.pos.toTranslation2d(), Rotation2d.kZero)
-                        .relativeTo(robot)
-                        .getTranslation();
+        Translation2d relativePos = new Pose2d(fuel.pos.toTranslation2d(), Rotation2d.ZERO)
+                .relativeTo(robot)
+                .getTranslation();
 
         if (fuel.pos.getZ() > bumperHeight) return; // above bumpers
         double distanceToBottom = -FUEL_RADIUS - robotLength / 2 - relativePos.getX();
@@ -769,8 +692,7 @@ public class FuelSim {
         double distanceToLeft = -FUEL_RADIUS - robotWidth / 2 + relativePos.getY();
 
         // not inside robot
-        if (distanceToBottom > 0 || distanceToTop > 0 || distanceToRight > 0 || distanceToLeft > 0)
-            return;
+        if (distanceToBottom > 0 || distanceToTop > 0 || distanceToRight > 0 || distanceToLeft > 0) return;
 
         Translation2d posOffset;
         // find minimum distance to side and send corresponding collision response
@@ -796,18 +718,14 @@ public class FuelSim {
         Translation2d normal = posOffset.div(posOffset.getNorm());
         if (fuel.vel.toTranslation2d().dot(normal) < 0)
             fuel.addImpulse(
-                    new Translation3d(
-                            normal.times(
-                                    -fuel.vel.toTranslation2d().dot(normal) * (1 + ROBOT_COR))));
-        if (robotVel.dot(normal) > 0)
-            fuel.addImpulse(new Translation3d(normal.times(robotVel.dot(normal))));
+                    new Translation3d(normal.times(-fuel.vel.toTranslation2d().dot(normal) * (1 + ROBOT_COR))));
+        if (robotVel.dot(normal) > 0) fuel.addImpulse(new Translation3d(normal.times(robotVel.dot(normal))));
     }
 
     protected void handleRobotCollisions(List<Fuel> fuels) {
         Pose2d robot = robotPoseSupplier.get();
-        ChassisSpeeds speeds = robotFieldSpeedsSupplier.get();
-        Translation2d robotVel =
-                new Translation2d(speeds.vxMetersPerSecond, speeds.vyMetersPerSecond);
+        ChassisVelocities speeds = robotFieldSpeedsSupplier.get();
+        Translation2d robotVel = new Translation2d(speeds.vx, speeds.vy);
 
         for (Fuel fuel : fuels) {
             handleRobotCollision(fuel, robot, robotVel);
@@ -834,16 +752,15 @@ public class FuelSim {
      * coefficient of restitution.
      */
     protected static void fuelCollideRectangle(Fuel fuel, Translation3d start, Translation3d end) {
-        if (fuel.pos.getZ() > end.getZ() + FUEL_RADIUS
-                || fuel.pos.getZ() < start.getZ() - FUEL_RADIUS) return; // above rectangle
+        if (fuel.pos.getZ() > end.getZ() + FUEL_RADIUS || fuel.pos.getZ() < start.getZ() - FUEL_RADIUS)
+            return; // above rectangle
         double distanceToLeft = start.getX() - FUEL_RADIUS - fuel.pos.getX();
         double distanceToRight = fuel.pos.getX() - end.getX() - FUEL_RADIUS;
         double distanceToTop = fuel.pos.getY() - end.getY() - FUEL_RADIUS;
         double distanceToBottom = start.getY() - FUEL_RADIUS - fuel.pos.getY();
 
         // not inside hub
-        if (distanceToLeft > 0 || distanceToRight > 0 || distanceToTop > 0 || distanceToBottom > 0)
-            return;
+        if (distanceToLeft > 0 || distanceToRight > 0 || distanceToTop > 0 || distanceToBottom > 0) return;
 
         Translation2d collision;
         // find minimum distance to side and send corresponding collision response
@@ -887,12 +804,7 @@ public class FuelSim {
      * @param intakeCallback Function to call when a fuel is intaked
      */
     public void registerIntake(
-            double xMin,
-            double xMax,
-            double yMin,
-            double yMax,
-            BooleanSupplier ableToIntake,
-            Runnable intakeCallback) {
+            double xMin, double xMax, double yMin, double yMax, BooleanSupplier ableToIntake, Runnable intakeCallback) {
         intakes.add(new SimIntake(xMin, xMax, yMin, yMax, ableToIntake, intakeCallback));
     }
 
@@ -906,8 +818,7 @@ public class FuelSim {
      * @param yMax Maximum y position for the bounding box
      * @param ableToIntake Should a return a boolean whether the intake is active
      */
-    public void registerIntake(
-            double xMin, double xMax, double yMin, double yMax, BooleanSupplier ableToIntake) {
+    public void registerIntake(double xMin, double xMax, double yMin, double yMax, BooleanSupplier ableToIntake) {
         registerIntake(xMin, xMax, yMin, yMax, ableToIntake, () -> {});
     }
 
@@ -921,8 +832,7 @@ public class FuelSim {
      * @param yMax Maximum y position for the bounding box
      * @param intakeCallback Function to call when a fuel is intaked
      */
-    public void registerIntake(
-            double xMin, double xMax, double yMin, double yMax, Runnable intakeCallback) {
+    public void registerIntake(double xMin, double xMax, double yMin, double yMax, Runnable intakeCallback) {
         registerIntake(xMin, xMax, yMin, yMax, () -> true, intakeCallback);
     }
 
@@ -958,12 +868,7 @@ public class FuelSim {
             BooleanSupplier ableToIntake,
             Runnable intakeCallback) {
         registerIntake(
-                xMin.in(Meters),
-                xMax.in(Meters),
-                yMin.in(Meters),
-                yMax.in(Meters),
-                ableToIntake,
-                intakeCallback);
+                xMin.in(Meters), xMax.in(Meters), yMin.in(Meters), yMax.in(Meters), ableToIntake, intakeCallback);
     }
 
     /**
@@ -977,13 +882,8 @@ public class FuelSim {
      * @param ableToIntake Should a return a boolean whether the intake is active
      */
     public void registerIntake(
-            Distance xMin,
-            Distance xMax,
-            Distance yMin,
-            Distance yMax,
-            BooleanSupplier ableToIntake) {
-        registerIntake(
-                xMin.in(Meters), xMax.in(Meters), yMin.in(Meters), yMax.in(Meters), ableToIntake);
+            Distance xMin, Distance xMax, Distance yMin, Distance yMax, BooleanSupplier ableToIntake) {
+        registerIntake(xMin.in(Meters), xMax.in(Meters), yMin.in(Meters), yMax.in(Meters), ableToIntake);
     }
 
     /**
@@ -996,10 +896,8 @@ public class FuelSim {
      * @param yMax Maximum y position for the bounding box
      * @param intakeCallback Function to call when a fuel is intaked
      */
-    public void registerIntake(
-            Distance xMin, Distance xMax, Distance yMin, Distance yMax, Runnable intakeCallback) {
-        registerIntake(
-                xMin.in(Meters), xMax.in(Meters), yMin.in(Meters), yMax.in(Meters), intakeCallback);
+    public void registerIntake(Distance xMin, Distance xMax, Distance yMin, Distance yMax, Runnable intakeCallback) {
+        registerIntake(xMin.in(Meters), xMax.in(Meters), yMin.in(Meters), yMax.in(Meters), intakeCallback);
     }
 
     /**
@@ -1017,15 +915,11 @@ public class FuelSim {
 
     public static class Hub {
         public static final Hub BLUE_HUB =
-                new Hub(
-                        new Translation2d(4.61, FIELD_WIDTH / 2),
-                        new Translation3d(5.3, FIELD_WIDTH / 2, 0.89),
-                        1);
-        public static final Hub RED_HUB =
-                new Hub(
-                        new Translation2d(FIELD_LENGTH - 4.61, FIELD_WIDTH / 2),
-                        new Translation3d(FIELD_LENGTH - 5.3, FIELD_WIDTH / 2, 0.89),
-                        -1);
+                new Hub(new Translation2d(4.61, FIELD_WIDTH / 2), new Translation3d(5.3, FIELD_WIDTH / 2, 0.89), 1);
+        public static final Hub RED_HUB = new Hub(
+                new Translation2d(FIELD_LENGTH - 4.61, FIELD_WIDTH / 2),
+                new Translation3d(FIELD_LENGTH - 5.3, FIELD_WIDTH / 2, 0.89),
+                -1);
 
         protected static final double ENTRY_HEIGHT = 1.83;
         protected static final double ENTRY_RADIUS = 0.56;
@@ -1064,8 +958,7 @@ public class FuelSim {
         }
 
         protected Translation3d getDispersalVelocity() {
-            return new Translation3d(
-                    exitVelXMult * (Math.random() + 0.1) * 1.5, Math.random() * 2 - 1, 0);
+            return new Translation3d(exitVelXMult * (Math.random() + 0.1) * 1.5, Math.random() * 2 - 1, 0);
         }
 
         /** Reset this hub's score to 0 */
@@ -1086,28 +979,17 @@ public class FuelSim {
             fuelCollideRectangle(
                     fuel,
                     new Translation3d(center.getX() - SIDE / 2, center.getY() - SIDE / 2, 0),
-                    new Translation3d(
-                            center.getX() + SIDE / 2,
-                            center.getY() + SIDE / 2,
-                            ENTRY_HEIGHT - 0.1));
+                    new Translation3d(center.getX() + SIDE / 2, center.getY() + SIDE / 2, ENTRY_HEIGHT - 0.1));
         }
 
         protected double fuelHitNet(Fuel fuel) {
             if (fuel.pos.getZ() > NET_HEIGHT_MAX || fuel.pos.getZ() < NET_HEIGHT_MIN) return 0;
-            if (fuel.pos.getY() > center.getY() + NET_WIDTH / 2
-                    || fuel.pos.getY() < center.getY() - NET_WIDTH / 2) return 0;
+            if (fuel.pos.getY() > center.getY() + NET_WIDTH / 2 || fuel.pos.getY() < center.getY() - NET_WIDTH / 2)
+                return 0;
             if (fuel.pos.getX() > center.getX() + NET_OFFSET * exitVelXMult) {
-                return Math.max(
-                        0,
-                        center.getX()
-                                + NET_OFFSET * exitVelXMult
-                                - (fuel.pos.getX() - FUEL_RADIUS));
+                return Math.max(0, center.getX() + NET_OFFSET * exitVelXMult - (fuel.pos.getX() - FUEL_RADIUS));
             } else {
-                return Math.min(
-                        0,
-                        center.getX()
-                                + NET_OFFSET * exitVelXMult
-                                - (fuel.pos.getX() + FUEL_RADIUS));
+                return Math.min(0, center.getX() + NET_OFFSET * exitVelXMult - (fuel.pos.getX() + FUEL_RADIUS));
             }
         }
     }
@@ -1133,20 +1015,17 @@ public class FuelSim {
         }
 
         protected boolean shouldIntake(Fuel fuel, Pose2d robotPose) {
-            if (!ableToIntake.getAsBoolean()
-                    || fuel.pos.getZ() > bumperHeight
-                    || hopperFuel.size() >= HOPPER_CAPACITY) return false;
+            if (!ableToIntake.getAsBoolean() || fuel.pos.getZ() > bumperHeight || hopperFuel.size() >= HOPPER_CAPACITY)
+                return false;
 
-            Translation2d fuelRelativePos =
-                    new Pose2d(fuel.pos.toTranslation2d(), Rotation2d.kZero)
-                            .relativeTo(robotPose)
-                            .getTranslation();
+            Translation2d fuelRelativePos = new Pose2d(fuel.pos.toTranslation2d(), Rotation2d.ZERO)
+                    .relativeTo(robotPose)
+                    .getTranslation();
 
-            boolean result =
-                    fuelRelativePos.getX() >= xMin
-                            && fuelRelativePos.getX() <= xMax
-                            && fuelRelativePos.getY() >= yMin
-                            && fuelRelativePos.getY() <= yMax;
+            boolean result = fuelRelativePos.getX() >= xMin
+                    && fuelRelativePos.getX() <= xMax
+                    && fuelRelativePos.getY() >= yMin
+                    && fuelRelativePos.getY() <= yMax;
             if (result) {
                 callback.run();
             }
@@ -1223,16 +1102,18 @@ public class FuelSim {
      * @return 3D velocity vector in field coordinates
      */
     public Translation3d launchVel(LinearVelocity vel, Angle angle) {
-        Pose3d robot = new Pose3d(RobotState.getInstance().getEstimatedPose());
-        ChassisSpeeds fieldSpeeds = RobotState.getInstance().getFieldRelativeVelocity();
+        Pose3d robot = new Pose3d(GlobalPoseEstimator.getInstance().getEstimatedPose());
+        ChassisVelocities fieldSpeeds = GlobalPoseEstimator.getInstance().getFieldRelativeVelocity();
 
         double horizontalVel = Math.cos(angle.in(Radians)) * vel.in(MetersPerSecond);
         double verticalVel = Math.sin(angle.in(Radians)) * vel.in(MetersPerSecond);
-        double xVel = horizontalVel * Math.cos(robot.getRotation().toRotation2d().getRadians());
-        double yVel = horizontalVel * Math.sin(robot.getRotation().toRotation2d().getRadians());
+        double xVel =
+                horizontalVel * Math.cos(robot.getRotation().toRotation2d().getRadians());
+        double yVel =
+                horizontalVel * Math.sin(robot.getRotation().toRotation2d().getRadians());
 
-        xVel += fieldSpeeds.vxMetersPerSecond;
-        yVel += fieldSpeeds.vyMetersPerSecond;
+        xVel += fieldSpeeds.vx;
+        yVel += fieldSpeeds.vy;
 
         return new Translation3d(xVel, yVel, verticalVel);
     }
@@ -1242,6 +1123,6 @@ public class FuelSim {
         if (fuels.isEmpty()) {
             return List.of();
         }
-        return fuels.stream().map(fuel -> new Pose3d(fuel.pos, Rotation3d.kZero)).toList();
+        return fuels.stream().map(fuel -> new Pose3d(fuel.pos, Rotation3d.ZERO)).toList();
     }
 }

@@ -14,24 +14,25 @@
  */
 package frc.robot.subsystems.indexer;
 
-import static edu.wpi.first.units.Units.Amps;
+import static org.wpilib.units.Units.Amps;
 
-import edu.wpi.first.units.measure.AngularVelocity;
-import edu.wpi.first.wpilibj2.command.Command;
-import edu.wpi.first.wpilibj2.command.SubsystemBase;
-
-import frc.lib.mechanisms.flywheel.FlywheelMechanism;
+import com.ctre.phoenix6.configs.TalonFXConfiguration;
+import frc.lib.actuators.flywheel.FlywheelActuator;
 import frc.lib.util.LoggedTunableNumber;
-import frc.lib.util.LoggerHelper;
 import frc.lib.util.PowerProfiler;
+import org.littletonrobotics.junction.Logger;
+import org.wpilib.command3.Command;
+import org.wpilib.command3.Mechanism;
+import org.wpilib.command3.Scheduler;
+import org.wpilib.units.measure.AngularVelocity;
 
 /**
- * Subsystem that controls the indexer floor and indexer centering mechanism for moving game pieces
- * within the robot. The indexer can pull game pieces in, expel them, or stop. Uses a flywheel
- * mechanism for velocity control.
+ * Subsystem that controls the indexer for moving game pieces within the robot. The indexer can run
+ * forward to feed game pieces toward the shooter, run in reverse to eject them, or stop. Uses a
+ * flywheel actuator and runs forward and reverse with torque-current control.
  */
-public class Indexer extends SubsystemBase {
-    private final FlywheelMechanism<?> io;
+public class Indexer implements Mechanism {
+    private final FlywheelActuator<TalonFXConfiguration> io;
     private boolean brownedOut = false;
 
     private static final LoggedTunableNumber SHOOT_TORQUE_CURRENT =
@@ -43,15 +44,18 @@ public class Indexer extends SubsystemBase {
     /**
      * Constructs an Indexer subsystem.
      *
-     * @param io The flywheel mechanism for controlling the indexer floor motors
+     * @param io The flywheel actuator for controlling the indexer motors
      */
-    public Indexer(FlywheelMechanism<?> io) {
+    public Indexer(FlywheelActuator<TalonFXConfiguration> io) {
         this.io = io;
+
+        Scheduler.getDefault().addPeriodic(this::periodic);
     }
 
-    @Override
     public void periodic() {
-        LoggerHelper.recordCurrentCommand(this.getName(), this);
+        Logger.recordOutput(
+                getName() + "/Current Command",
+                getRunningCommands().stream().map(Command::name).toArray(String[]::new));
         io.periodic();
     }
 
@@ -70,7 +74,7 @@ public class Indexer extends SubsystemBase {
      * @return a command that stops the indexer
      */
     public Command stopCommand() {
-        return this.runOnce(this::stop).withName("Stop Indexer");
+        return this.run(c -> this.stop()).named("Stop Indexer");
     }
 
     /**
@@ -80,8 +84,13 @@ public class Indexer extends SubsystemBase {
      * @return a command that runs the indexer at shooting speed
      */
     public Command shoot() {
-        return this.startEnd(() -> io.runCurrent(Amps.of(SHOOT_TORQUE_CURRENT.get())), () -> stop())
-                .withName("Shoot");
+        return this.run(c -> {
+                    io.runCurrent(Amps.of(SHOOT_TORQUE_CURRENT.get()));
+
+                    c.park();
+                })
+                .whenCanceled(this::stop)
+                .named("Shoot");
     }
 
     /**
@@ -91,8 +100,13 @@ public class Indexer extends SubsystemBase {
      * @return a command that runs the indexer in reverse
      */
     public Command eject() {
-        return this.startEnd(() -> io.runCurrent(Amps.of(EJECT_TORQUE_CURRENT.get())), () -> stop())
-                .withName("Eject");
+        return this.run(c -> {
+                    io.runCurrent(Amps.of(EJECT_TORQUE_CURRENT.get()));
+
+                    c.park();
+                })
+                .whenCanceled(this::stop)
+                .named("Eject");
     }
 
     public AngularVelocity getVelocity() {
@@ -110,9 +124,7 @@ public class Indexer extends SubsystemBase {
         }
         this.brownedOut = brownedOut;
         io.setSupplyCurrentLimit(
-                brownedOut
-                        ? IndexerConstants.BROWNOUT_SUPPLY_CURRENT_LIMIT
-                        : IndexerConstants.SUPPLY_CURRENT_LIMIT);
+                brownedOut ? IndexerConstants.BROWNOUT_SUPPLY_CURRENT_LIMIT : IndexerConstants.SUPPLY_CURRENT_LIMIT);
     }
 
     /** Toggles the indexer supply current limit for brownout protection. */
@@ -120,16 +132,7 @@ public class Indexer extends SubsystemBase {
         setBrownedOut(!brownedOut);
     }
 
-    /**
-     * Checks if the indexer velocity is near the current state's setpoint.
-     *
-     * @return true if the indexer is within tolerance of the setpoint, false otherwise
-     */
-    public boolean nearSetpoint() {
-        return io.getVelocityError().lte(IndexerConstants.TOLERANCE);
-    }
-
-    /** Closes the indexer mechanism and releases resources. */
+    /** Closes the indexer actuator and releases resources. */
     public void close() {
         io.close();
     }

@@ -16,9 +16,7 @@
 package frc.lib.util;
 
 import au.grapplerobotics.ConfigurationFailedException;
-
 import com.ctre.phoenix6.StatusCode;
-
 import java.util.concurrent.BlockingQueue;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.CompletionException;
@@ -33,12 +31,10 @@ import java.util.function.Supplier;
  * robot loop during device initialization.
  */
 public class CANUpdateThread implements AutoCloseable {
-
     private static final int MAX_RETRIES = 5;
 
     private final BlockingQueue<Runnable> queue = new LinkedBlockingQueue<>();
-    private final ThreadPoolExecutor executor =
-            new ThreadPoolExecutor(1, 1, 5, TimeUnit.MILLISECONDS, queue);
+    private final ThreadPoolExecutor executor = new ThreadPoolExecutor(1, 1, 5, TimeUnit.MILLISECONDS, queue);
 
     /**
      * Attempts a CTRE status-returning action up to MAX_RETRIES times.
@@ -64,13 +60,12 @@ public class CANUpdateThread implements AutoCloseable {
     }
 
     /**
-     * Attempts a LaserCAN configuration action up to MAX_RETRIES times.
+     * Attempts a grapple device configuration action up to MAX_RETRIES times.
      *
      * @param action Runnable that may throw ConfigurationFailedException
      * @return CompletableFuture that completes when successful or throws on persistent failure
      */
-    public CompletableFuture<Void> laserCANCheckErrorAndRetry(
-            ThrowingRunnable<ConfigurationFailedException> action) {
+    public CompletableFuture<Void> grappleCheckErrorAndRetry(ThrowingRunnable<ConfigurationFailedException> action) {
         return CompletableFuture.runAsync(
                 () -> {
                     ConfigurationFailedException lastException = null;

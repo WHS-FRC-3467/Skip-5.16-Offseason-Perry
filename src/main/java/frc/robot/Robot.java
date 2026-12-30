@@ -1,5 +1,5 @@
 /*
- * Copyright (C) 2026 Windham Windup
+ * Copyright (C) 2025 Windham Windup
  *
  * This program is free software: you can redistribute it and/or modify it under the terms of the
  * GNU General Public License as published by the Free Software Foundation, either version 3 of the
@@ -15,49 +15,52 @@
 
 package frc.robot;
 
-import choreo.util.ChoreoAllianceFlipUtil;
+import static org.wpilib.units.Units.Seconds;
 
 import com.ctre.phoenix6.swerve.SwerveModuleConstants;
 import com.ctre.phoenix6.swerve.SwerveModuleConstants.DriveMotorArrangement;
 import com.ctre.phoenix6.swerve.SwerveModuleConstants.SteerMotorArrangement;
-
-import edu.wpi.first.wpilibj.DriverStation;
-import edu.wpi.first.wpilibj.PowerDistribution.ModuleType;
-import edu.wpi.first.wpilibj.RobotBase;
-import edu.wpi.first.wpilibj.smartdashboard.Field2d;
-import edu.wpi.first.wpilibj.smartdashboard.SmartDashboard;
-import edu.wpi.first.wpilibj2.command.Command;
-import edu.wpi.first.wpilibj2.command.CommandScheduler;
-
-import frc.robot.commands.DriveCommands;
-import frc.robot.subsystems.drive.DriveConstants;
+import frc.lib.util.BatteryModel;
+import frc.lib.util.PowerProfiler;
+import frc.robot.Constants.Mode;
+import frc.robot.generated.TunerConstants;
 import frc.robot.util.Elastic;
 import frc.robot.util.HubState;
 import frc.robot.util.RobotSim;
-
 import org.littletonrobotics.junction.LogFileUtil;
-import org.littletonrobotics.junction.LoggedPowerDistribution;
 import org.littletonrobotics.junction.LoggedRobot;
 import org.littletonrobotics.junction.Logger;
 import org.littletonrobotics.junction.networktables.NT4Publisher;
 import org.littletonrobotics.junction.wpilog.WPILOGReader;
 import org.littletonrobotics.junction.wpilog.WPILOGWriter;
+import org.wpilib.command3.Command;
+import org.wpilib.command3.Scheduler;
+import org.wpilib.driverstation.RobotState;
+import org.wpilib.driverstation.internal.DriverStationBackend;
+import org.wpilib.framework.RobotBase;
+import org.wpilib.hardware.power.PowerDistribution;
+import org.wpilib.hardware.power.PowerDistribution.ModuleType;
+import org.wpilib.smartdashboard.Field2d;
+import org.wpilib.telemetry.Telemetry;
+import org.wpilib.tunable.Tunables;
 
-import java.util.LinkedHashSet;
-import java.util.Set;
-
+/**
+ * The VM is configured to automatically run this class, and to call the functions corresponding to
+ * each mode, as described in the TimedRobot documentation. If you change the name of this class or
+ * the package after creating this project, you must also update the build.gradle file in the
+ * project.
+ */
 public class Robot extends LoggedRobot {
-    private final RobotState robotState = RobotState.getInstance();
+    // Tabs of the Elastic dashboard
+    private static final int TELEOP_TAB = 0;
+    private static final int AUTO_TAB = 1;
 
-    private Command autonomousCommand;
-    private RobotContainer robotContainer;
-    // start of the first alliance phase
-    private Field2d fieldMap = new Field2d();
-    // Tracks the names of all currently running commands for logging
-    private final Set<String> activeCommandNames = new LinkedHashSet<>();
+    private final PowerProfiler powerProfiler = PowerProfiler.getInstance();
+    private final RobotContainer robotContainer;
+    private final Field2d fieldMap = new Field2d();
 
     public Robot() {
-        // CanBridge.runTCP(); // Used for configuring LaserCANs via Grapplehook
+        super(Constants.LOOP_PERIOD.in(Seconds));
 
         // Record metadata
         Logger.recordMetadata("ProjectName", BuildConstants.MAVEN_NAME);
@@ -72,12 +75,15 @@ public class Robot extends LoggedRobot {
         }
 
         // Set up data receivers & replay source
-        switch (Constants.currentMode) {
+        switch (Constants.CURRENT_MODE) {
             case REAL -> {
                 // Running on a real robot, log to a USB stick ("/U/logs")
                 Logger.addDataReceiver(new WPILOGWriter());
                 Logger.addDataReceiver(new NT4Publisher());
-                LoggedPowerDistribution.getInstance(Ports.pdh.id(), ModuleType.kRev);
+                Ports.pdh
+                        .canPort()
+                        .ifPresent(port -> Logger.enablePowerDistributionLogging(
+                                new PowerDistribution(port, Ports.pdh.id(), ModuleType.REV)));
             }
 
             case SIM -> {
@@ -90,8 +96,7 @@ public class Robot extends LoggedRobot {
                 setUseTiming(false); // Run as fast as possible
                 String logPath = LogFileUtil.findReplayLog();
                 Logger.setReplaySource(new WPILOGReader(logPath));
-                Logger.addDataReceiver(
-                        new WPILOGWriter(LogFileUtil.addPathSuffix(logPath, "_sim")));
+                Logger.addDataReceiver(new WPILOGWriter(LogFileUtil.addPathSuffix(logPath, "_sim")));
             }
         }
 
@@ -99,119 +104,83 @@ public class Robot extends LoggedRobot {
         Logger.start();
 
         // Check for valid swerve config
-        var modules =
-                new SwerveModuleConstants[] {
-                    DriveConstants.FrontLeft,
-                    DriveConstants.FrontRight,
-                    DriveConstants.BackLeft,
-                    DriveConstants.BackRight
-                };
+        var modules = new SwerveModuleConstants[] {
+            TunerConstants.FrontLeft, TunerConstants.FrontRight, TunerConstants.BackLeft, TunerConstants.BackRight
+        };
         for (var constants : modules) {
-            if (constants.DriveMotorType != DriveMotorArrangement.TalonFX_Integrated
-                    || constants.SteerMotorType != SteerMotorArrangement.TalonFX_Integrated) {
-                throw new RuntimeException(
-                        "You are using an unsupported swerve configuration, which this template"
-                                + " does not support without manual customization. The 2025 release of"
-                                + " Phoenix supports some swerve configurations which were not"
-                                + " available during 2025 beta testing, preventing any development and"
-                                + " support from the AdvantageKit developers.");
+            if (constants.DriveMotorType != DriveMotorArrangement.TalonFX_Integrated_KrakenX60
+                    || (constants.SteerMotorType != SteerMotorArrangement.TalonFX_Integrated_KrakenX60
+                            && constants.SteerMotorType != SteerMotorArrangement.TalonFX_Integrated_KrakenX44)) {
+                throw new RuntimeException("You are using an unsupported swerve configuration");
             }
         }
 
-        // Instantiate our RobotContainer.
-        // Checks and displays the robot's starting pose for autonomous mode.
+        // Instantiate our RobotContainer. This will perform all our button bindings,
+        // and put our autonomous chooser on the dashboard.
         robotContainer = new RobotContainer();
 
-        // Register callbacks to track active commands for logging
-        CommandScheduler.getInstance()
-                .onCommandInitialize(command -> activeCommandNames.add(command.getName()));
-        CommandScheduler.getInstance()
-                .onCommandFinish(command -> activeCommandNames.remove(command.getName()));
-        CommandScheduler.getInstance()
-                .onCommandInterrupt(command -> activeCommandNames.remove(command.getName()));
-
-        DriverStation.silenceJoystickConnectionWarning(!Robot.isReal());
-    }
-
-    @Override
-    public void robotInit() {
-        // Log first 8 character of robot serial
-        Logger.recordOutput("Robot Serial", System.getenv("serialnum"));
-
-        SmartDashboard.putData("Robot Pose Field Map", fieldMap);
-
-        // Warms up elastic function call to prevent delay during enable of auto
-        Elastic.selectTab(1);
-
-        ChoreoAllianceFlipUtil.getFlipper();
+        DriverStationBackend.silenceJoystickConnectionAlert(!RobotBase.isReal());
+        Logger.recordOutput("Robot Serial", String.valueOf(System.getenv("serialnum")));
+        Tunables.publish("Robot Pose Field Map", fieldMap);
+        // Load these now, so the first use does not slow down enabling
+        Elastic.selectTab(AUTO_TAB);
         FieldConstants.initialize();
-        /*   CommandScheduler.getInstance()
-        .schedule(
-                robotContainer
-                        .testCommand
-                        .command()
-                        .ignoringDisable(true)
-                        .withTimeout(0.1)); */
     }
 
-    /**
-     * This function is called periodically during all modes. Runs the CommandScheduler and updates
-     * robot state.
-     */
+    /** This function is called periodically during all modes. */
     @Override
     public void robotPeriodic() {
+        // Optionally switch the thread to high priority to improve loop
+        // timing (see the template project documentation for details)
+        // Threads.setCurrentThreadPriority(true, 99);
+
         // Runs the Scheduler. This is responsible for polling buttons, adding
         // newly-scheduled commands, running already-scheduled commands, removing
         // finished or interrupted commands, and running subsystem periodic() methods.
         // This must be called from the robot's periodic block in order for anything in
         // the Command-based framework to work.
-        CommandScheduler.getInstance().run();
+        Scheduler.getDefault().run();
 
-        // Run power profile telemetry after subsystem machinery is executed
-        robotContainer.powerProfiler.periodicAfterScheduler();
+        // Simulate the loaded battery voltage after all subsystems have contributed their current
+        // draws
+        if (Constants.CURRENT_MODE == Mode.SIM) {
+            BatteryModel.setSimulatedBatteryLoadedVoltage();
+        }
 
-        // Log the names of all currently running commands so we can review them in
-        // AdvantageScope log files
-        Logger.recordOutput("ActiveCommands", activeCommandNames.toArray(new String[0]));
+        // Update the robot's power profiler
+        powerProfiler.periodicAfterScheduler();
 
-        // Driver Elastic Dashboard - Update the robot's pose on the main fieldmap
-        fieldMap.setRobotPose(robotState.getEstimatedPose());
+        Logger.recordOutput(
+                "ActiveCommands",
+                Scheduler.getDefault().getRunningCommands().stream()
+                        .map(Command::name)
+                        .toArray(String[]::new));
+        fieldMap.setRobotPose(GlobalPoseEstimator.getInstance().getEstimatedPose());
+
+        // Return to non-RT thread priority (do not modify the first argument)
+        // Threads.setCurrentThreadPriority(false, 10);
     }
 
     /** This function is called once when the robot is disabled. */
     @Override
-    public void disabledInit() {
-        // Switch to Autonomous tab in Elastic Dashboard
-        if (DriverStation.isFMSAttached()) {
-            Elastic.selectTab(1);
+    public void disabledStart() {
+        if (RobotState.isFMSAttached()) {
+            Elastic.selectTab(AUTO_TAB);
         }
     }
 
     /** This function is called periodically when disabled. */
     @Override
     public void disabledPeriodic() {
-        // Update auto tab
-        robotContainer.checkStartPose();
+        robotContainer.getAutoHandler().prepare();
     }
 
     /**
      * This autonomous runs the autonomous command selected by your {@link RobotContainer} class.
      */
     @Override
-    public void autonomousInit() {
-        // Switch to Autonomous tab in Elastic Dashboard
-        // if (RobotBase.isReal()) {
-        //     Elastic.selectTab(1);
-        // }
-
-        // Reset robot pose to the starting pose of the selected auto
-        robotState.resetPose(robotContainer.startPose);
-
-        autonomousCommand = robotContainer.getAutonomousCommand();
-
-        if (autonomousCommand != null) {
-            CommandScheduler.getInstance().schedule(autonomousCommand);
-        }
+    public void autonomousStart() {
+        robotContainer.getAutoHandler().startAuto();
     }
 
     /** This function is called periodically during autonomous. */
@@ -220,59 +189,35 @@ public class Robot extends LoggedRobot {
 
     /** This function is called once when teleop is enabled. */
     @Override
-    public void teleopInit() {
-        if (autonomousCommand != null) {
-            autonomousCommand.cancel();
-            autonomousCommand = null;
-        }
-
-        robotState.setTeleop();
-
-        // Switch to Teleop tab in Elastic Dashboard
+    public void teleopStart() {
+        robotContainer.getAutoHandler().cancelAuto();
+        GlobalPoseEstimator.getInstance().setTeleop();
         if (RobotBase.isReal()) {
-            Elastic.selectTab(0);
+            Elastic.selectTab(TELEOP_TAB);
         }
-
-        // Schedule teleop default drive command
-        CommandScheduler.getInstance()
-                .setDefaultCommand(
-                        robotContainer.drive,
-                        DriveCommands.joystickDrive(
-                                robotContainer.drive,
-                                () -> -robotContainer.controller.getLeftY() * 0.85,
-                                () -> -robotContainer.controller.getLeftX() * 0.85,
-                                () -> -robotContainer.controller.getRightX()));
-
-        // Stop and stow the shooter at start of teleop
-        CommandScheduler.getInstance().schedule(robotContainer.shooter.stopAndStow());
+        Scheduler.getDefault().schedule(robotContainer.shooter.stopAndStow());
     }
 
-    /**
-     * This function is called periodically during operator control. Manages hub state timing and
-     * game data updates during teleop.
-     */
+    /** This function is called periodically during operator control. */
     @Override
     public void teleopPeriodic() {
-        // Hub State management
         HubState.getInstance().periodic();
-        SmartDashboard.putBoolean(
-                "Manual Brownout Protection Enabled", robotContainer.brownoutEnabled);
+        Telemetry.log("Manual Brownout Protection Enabled", robotContainer.isBrownoutEnabled());
     }
 
     /** This function is called once when test mode is enabled. */
     @Override
-    public void testInit() {
-        autonomousCommand = null;
-        CommandScheduler.getInstance().cancelAll();
+    public void utilityStart() {
+        Scheduler.getDefault().cancelAll();
     }
 
     /** This function is called periodically during test mode. */
     @Override
-    public void testPeriodic() {}
+    public void utilityPeriodic() {}
 
     /** This function is called once when the robot is first started up. */
     @Override
-    public void simulationInit() {}
+    public void simulationStart() {}
 
     /** This function is called periodically whilst in simulation. */
     @Override

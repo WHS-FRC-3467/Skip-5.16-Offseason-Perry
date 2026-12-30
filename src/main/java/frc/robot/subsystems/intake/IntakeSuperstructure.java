@@ -14,39 +14,40 @@
  */
 package frc.robot.subsystems.intake;
 
-import static edu.wpi.first.units.Units.*;
+import static org.wpilib.units.Units.*;
 
-import edu.wpi.first.math.MathUtil;
-import edu.wpi.first.math.filter.Debouncer;
-import edu.wpi.first.units.measure.*;
-import edu.wpi.first.wpilibj2.command.*;
-
+import com.ctre.phoenix6.configs.TalonFXConfiguration;
+import frc.lib.actuators.flywheel.FlywheelActuator;
+import frc.lib.actuators.linear.LinearActuator;
 import frc.lib.io.motor.MotorIO.PIDSlot;
-import frc.lib.mechanisms.flywheel.FlywheelMechanism;
-import frc.lib.mechanisms.linear.LinearMechanism;
 import frc.lib.util.LoggedTrigger;
 import frc.lib.util.LoggedTunableNumber;
-import frc.lib.util.LoggerHelper;
 import frc.lib.util.PowerProfiler;
+import org.littletonrobotics.junction.Logger;
+import org.wpilib.command3.Command;
+import org.wpilib.command3.Mechanism;
+import org.wpilib.command3.NeedsNameBuilderStage;
+import org.wpilib.command3.Scheduler;
+import org.wpilib.math.filter.Debouncer;
+import org.wpilib.units.measure.*;
 
-public class IntakeSuperstructure extends SubsystemBase implements AutoCloseable {
+public class IntakeSuperstructure implements Mechanism, AutoCloseable {
 
-    private final LinearMechanism<?> intakeLinearIO;
-    private final FlywheelMechanism<?> intakeRollerIO;
+    private final LinearActuator<TalonFXConfiguration> intakeLinearIO;
+    private final FlywheelActuator<TalonFXConfiguration> intakeRollerIO;
 
     private final LoggedTrigger isExtended;
     private final LoggedTrigger isRetracted;
     private final LoggedTrigger isRollerSafe;
 
-    private final Debouncer rollerSafeDebouncer =
-            new Debouncer(0.02, Debouncer.DebounceType.kRising);
+    private final Debouncer rollerSafeDebouncer = new Debouncer(0.02, Debouncer.DebounceType.RISING);
 
     private static final LoggedTunableNumber MIN_SAFE_ROLLER_DISTANCE =
-            new LoggedTunableNumber(
-                    IntakeLinearConstants.NAME + "/MinSafeRollerDistanceInches", 5.0);
+            new LoggedTunableNumber(IntakeLinearConstants.NAME + "/MinSafeRollerDistanceInches", 5.0);
 
     public IntakeSuperstructure(
-            LinearMechanism<?> intakeLinearIO, FlywheelMechanism<?> intakeRollerIO) {
+            LinearActuator<TalonFXConfiguration> intakeLinearIO,
+            FlywheelActuator<TalonFXConfiguration> intakeRollerIO) {
 
         this.intakeLinearIO = intakeLinearIO;
         this.intakeRollerIO = intakeRollerIO;
@@ -58,48 +59,32 @@ public class IntakeSuperstructure extends SubsystemBase implements AutoCloseable
                 IntakeLinearConstants.CRUISE_VELOCITY,
                 IntakeLinearConstants.MAX_ACCELERATION);
 
-        isExtended =
-                new LoggedTrigger(
-                        "IntakeSuperstructure/IsExtended",
-                        () ->
-                                intakeLinearIO
-                                        .getLinearPosition()
-                                        .isNear(
-                                                IntakeLinearConstants.MAX_DISTANCE,
-                                                IntakeLinearConstants.TOLERANCE));
+        isExtended = new LoggedTrigger("IntakeSuperstructure/IsExtended", () -> intakeLinearIO
+                .getLinearPosition()
+                .isNear(IntakeLinearConstants.MAX_DISTANCE, IntakeLinearConstants.TOLERANCE));
 
-        isRetracted =
-                new LoggedTrigger(
-                        "IntakeSuperstructure/IsRetracted",
-                        () ->
-                                intakeLinearIO
-                                        .getLinearPosition()
-                                        .isNear(
-                                                IntakeLinearConstants.MIN_DISTANCE,
-                                                IntakeLinearConstants.TOLERANCE));
+        isRetracted = new LoggedTrigger("IntakeSuperstructure/IsRetracted", () -> intakeLinearIO
+                .getLinearPosition()
+                .isNear(IntakeLinearConstants.MIN_DISTANCE, IntakeLinearConstants.TOLERANCE));
 
-        isRollerSafe =
-                new LoggedTrigger(
-                        "IntakeSuperstructure/IsRollerSafe",
-                        () ->
-                                rollerSafeDebouncer.calculate(
-                                        intakeLinearIO
-                                                .getLinearPosition()
-                                                .gte(Inches.of(MIN_SAFE_ROLLER_DISTANCE.get()))));
+        isRollerSafe = new LoggedTrigger(
+                "IntakeSuperstructure/IsRollerSafe",
+                () -> rollerSafeDebouncer.calculate(
+                        intakeLinearIO.getLinearPosition().gte(Inches.of(MIN_SAFE_ROLLER_DISTANCE.get()))));
+
+        Scheduler.getDefault().addPeriodic(this::periodic);
     }
 
     /** Returns true if the intake roller is running and the intake is extended. */
     public boolean isIntaking() {
-        return intakeRollerIO.getVelocity().in(RotationsPerSecond) > 1.0
-                && isExtended.getAsBoolean();
+        return intakeRollerIO.getVelocity().in(RotationsPerSecond) > 1.0 && isExtended.getAsBoolean();
     }
 
     private Distance clampDistance(Distance goal) {
-        return Meters.of(
-                MathUtil.clamp(
-                        goal.in(Meters),
-                        IntakeLinearConstants.MIN_DISTANCE.in(Meters),
-                        IntakeLinearConstants.MAX_DISTANCE.in(Meters)));
+        return Meters.of(Math.clamp(
+                goal.in(Meters),
+                IntakeLinearConstants.MIN_DISTANCE.in(Meters),
+                IntakeLinearConstants.MAX_DISTANCE.in(Meters)));
     }
 
     /** Register the Intake subsystem with the power profiler. */
@@ -111,77 +96,88 @@ public class IntakeSuperstructure extends SubsystemBase implements AutoCloseable
     /**
      * Moves the intake to a goal distance using Motion Magic with the given cruise velocity and
      * acceleration. The command completes immediately after issuing the control request. Use {@link
-     * Commands#waitUntil} to block until the goal is reached.
+     * Command#waitUntil} to block until the goal is reached.
      */
-    private Command moveToPosition(
-            Distance goal,
-            LinearVelocity cruiseVelocity,
-            LinearAcceleration acceleration,
-            String name) {
+    private NeedsNameBuilderStage moveToPosition(
+            Distance goal, LinearVelocity cruiseVelocity, LinearAcceleration acceleration) {
         Distance clampedGoal = clampDistance(goal);
-        return this.runOnce(
-                        () ->
-                                intakeLinearIO.runLinearPosition(
-                                        clampedGoal, PIDSlot.SLOT_0, cruiseVelocity, acceleration))
-                .withName(name);
+
+        return this.run(
+                c -> intakeLinearIO.runLinearPosition(clampedGoal, PIDSlot.SLOT_0, cruiseVelocity, acceleration));
     }
 
-    private Command runRoller(double amps) {
-        return this.runOnce(() -> intakeRollerIO.runCurrent(Amps.of(amps))).withName("Run Roller");
+    private Command runRoller() {
+        return this.run(c -> intakeRollerIO.runCurrent(Amps.of(80.0))).named("Run Roller");
     }
 
     public Command stopRoller() {
-        return this.runOnce(intakeRollerIO::runBrake).withName("Stop Roller");
+        return this.run(c -> intakeRollerIO.runBrake()).named("Stop Roller");
     }
 
     public Command ejectRoller() {
-        return this.startEnd(
-                        () -> intakeRollerIO.runCurrent(Amps.of(-40.0)), intakeRollerIO::runBrake)
-                .withName("Eject Roller");
+        return this.run(c -> {
+                    intakeRollerIO.runCurrent(Amps.of(-40.0));
+                    c.park();
+                })
+                .whenCanceled(intakeRollerIO::runBrake)
+                .named("Eject Roller");
     }
 
     public Command intake() {
-        return Commands.sequence(
-                        moveToPosition(
-                                IntakeLinearConstants.MAX_DISTANCE,
-                                IntakeLinearConstants.CRUISE_VELOCITY,
-                                IntakeLinearConstants.MAX_ACCELERATION,
-                                "Extend Linear"),
-                        Commands.waitUntil(isRollerSafe),
-                        runRoller(80.0),
-                        Commands.waitUntil(isExtended))
-                .withName("Extend Intake With Roller");
+        return this.run(c -> {
+                    Command extend = moveToPosition(
+                                    IntakeLinearConstants.MAX_DISTANCE,
+                                    IntakeLinearConstants.CRUISE_VELOCITY,
+                                    IntakeLinearConstants.MAX_ACCELERATION)
+                            .named("Extend Intake");
+
+                    c.await(extend);
+                    c.waitUntil(isRollerSafe);
+                    c.await(runRoller());
+                    c.waitUntil(isExtended);
+                })
+                .named("Extend Intake With Roller");
     }
 
     public Command retractIntake() {
-        return Commands.sequence(
-                        moveToPosition(
-                                IntakeLinearConstants.MIN_DISTANCE,
-                                IntakeLinearConstants.CRUISE_VELOCITY,
-                                IntakeLinearConstants.MAX_ACCELERATION,
-                                "Retract Linear"),
-                        runRoller(80.0).onlyIf(isRollerSafe),
-                        Commands.waitUntil(isRollerSafe.negate()),
-                        stopRoller(),
-                        Commands.waitUntil(isRetracted))
-                .finallyDo(() -> intakeRollerIO.runBrake())
-                .withName("Retract Intake With Roller");
+        return this.run(c -> {
+                    Command retract = moveToPosition(
+                                    IntakeLinearConstants.MIN_DISTANCE,
+                                    IntakeLinearConstants.CRUISE_VELOCITY,
+                                    IntakeLinearConstants.MAX_ACCELERATION)
+                            .named("Retract Linear");
+
+                    c.await(retract);
+                    if (isRollerSafe.getAsBoolean()) {
+                        c.await(runRoller());
+                    }
+                    c.waitUntil(() -> !isRollerSafe.getAsBoolean());
+                    c.await(stopRoller());
+                    c.waitUntil(isRetracted);
+                })
+                .whenExited(intakeRollerIO::runBrake)
+                .named("Retract Intake With Roller");
     }
 
     public Command linearCoast() {
-        return this.runOnce(intakeLinearIO::runCoast).withName("Linear Coast");
+        return this.run(c -> intakeLinearIO.runCoast()).named("Linear Coast");
     }
 
     public Command homeLinear() {
-        return Commands.sequence(
-                        this.runOnce(() -> intakeLinearIO.runDutyCycle(0.25, true)), this.idle())
-                .finallyDo(() -> intakeLinearIO.setEncoderPosition(Rotations.of(3.7)))
-                .withName("Home Linear");
+        return this.run(c -> {
+                    intakeLinearIO.runDutyCycle(0.25, true);
+
+                    c.park();
+                })
+                .whenCanceled(() -> intakeLinearIO.setEncoderPosition(Rotations.of(3.7)))
+                .named("Home Linear");
     }
 
-    @Override
     public void periodic() {
-        LoggerHelper.recordCurrentCommand(this.getName(), this);
+        Logger.recordOutput(
+                getName() + "/Current Command",
+                getRunningCommands().stream().map(Command::name).toArray(String[]::new));
+
         intakeLinearIO.periodic();
         intakeRollerIO.periodic();
     }

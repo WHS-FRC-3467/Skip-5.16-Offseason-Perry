@@ -1,18 +1,15 @@
 package frc.robot.util;
 
-import edu.wpi.first.wpilibj.DriverStation;
-import edu.wpi.first.wpilibj.DriverStation.Alliance;
-import edu.wpi.first.wpilibj.smartdashboard.SmartDashboard;
-
 import frc.lib.util.LoggedTrigger;
-
+import java.util.Arrays;
 import lombok.AccessLevel;
 import lombok.Getter;
 import lombok.NoArgsConstructor;
-
 import org.littletonrobotics.junction.Logger;
-
-import java.util.Arrays;
+import org.wpilib.driverstation.Alliance;
+import org.wpilib.driverstation.DriverStationErrors;
+import org.wpilib.driverstation.MatchState;
+import org.wpilib.telemetry.Telemetry;
 
 /**
  * Models the state of the game hub across match phases.
@@ -28,26 +25,24 @@ public class HubState {
 
     private static final double SECONDS_BEFORE = 2.5;
 
-    @Getter private static final HubState instance = new HubState();
+    @Getter
+    private static final HubState instance = new HubState();
 
-    private volatile Alliance activeAlliance = Alliance.Blue;
-    private volatile Alliance firstActiveAlliance = Alliance.Blue;
+    private volatile Alliance activeAlliance = Alliance.BLUE;
+    private volatile Alliance firstActiveAlliance = Alliance.BLUE;
 
     private boolean firstAllianceInitialized = false;
 
     @Getter
-    private final LoggedTrigger hubActive =
-            new LoggedTrigger("Hub/Hub Active Trigger", this::isOurHubActive);
+    private final LoggedTrigger hubActive = new LoggedTrigger("Hub/Hub Active Trigger", this::isOurHubActive);
 
     @Getter
     private final LoggedTrigger hubChange =
-            new LoggedTrigger(
-                    "Hub/About To Change (" + SECONDS_BEFORE + "s)", this::isCloseToSwitching);
+            new LoggedTrigger("Hub/About To Change (" + SECONDS_BEFORE + "s)", this::isCloseToSwitching);
 
     @Getter
     private final LoggedTrigger enablingSoon =
-            new LoggedTrigger(
-                    "Hub/About To Turn On (" + SECONDS_BEFORE + "s)", this::isEnablingSoon);
+            new LoggedTrigger("Hub/About To Turn On (" + SECONDS_BEFORE + "s)", this::isEnablingSoon);
 
     public static double[] getHubChangeTimes() {
         return Arrays.copyOf(HUB_CHANGE_TIMES, HUB_CHANGE_TIMES.length);
@@ -57,13 +52,12 @@ public class HubState {
     private void initializeFirstActiveAlliance() {
         if (firstAllianceInitialized) return;
 
-        String message = DriverStation.getGameSpecificMessage();
+        String message = MatchState.getGameData().orElse("");
         if (message != null && !message.isEmpty()) {
-            firstActiveAlliance = message.charAt(0) == 'B' ? Alliance.Red : Alliance.Blue;
+            firstActiveAlliance = message.charAt(0) == 'B' ? Alliance.RED : Alliance.BLUE;
         } else {
-            DriverStation.reportWarning(
-                    "HubState: Missing game-specific message. Defaulting to BLUE.", false);
-            firstActiveAlliance = Alliance.Blue;
+            DriverStationErrors.reportWarning("HubState: Missing game-specific message. Defaulting to BLUE.", false);
+            firstActiveAlliance = Alliance.BLUE;
         }
 
         firstAllianceInitialized = true;
@@ -79,7 +73,7 @@ public class HubState {
     }
 
     private boolean isCloseToSwitching() {
-        return isCloseToSwitching(DriverStation.getMatchTime());
+        return isCloseToSwitching(MatchState.getMatchTime());
     }
 
     private boolean isCloseToSwitching(double matchTime) {
@@ -92,8 +86,7 @@ public class HubState {
     }
 
     private Alliance activeAllianceFor(double matchTime, Alliance ourAlliance) {
-        if (matchTime > HUB_CHANGE_TIMES[0]
-                || matchTime <= HUB_CHANGE_TIMES[HUB_CHANGE_TIMES.length - 1]) {
+        if (matchTime > HUB_CHANGE_TIMES[0] || matchTime <= HUB_CHANGE_TIMES[HUB_CHANGE_TIMES.length - 1]) {
             return ourAlliance;
         }
 
@@ -110,10 +103,10 @@ public class HubState {
     }
 
     private boolean isEnablingSoon() {
-        double matchTime = DriverStation.getMatchTime();
+        double matchTime = MatchState.getMatchTime();
         if (!isCloseToSwitching(matchTime)) return false;
 
-        Alliance ourAlliance = DriverStation.getAlliance().orElse(Alliance.Blue);
+        Alliance ourAlliance = MatchState.getAlliance().orElse(Alliance.BLUE);
         double nextSwitch = nextSwitchTime(matchTime);
 
         return activeAllianceFor(matchTime, ourAlliance) != ourAlliance
@@ -121,18 +114,17 @@ public class HubState {
     }
 
     public void periodic() {
-        double matchTime = DriverStation.getMatchTime();
+        double matchTime = MatchState.getMatchTime();
 
         if (matchTime < 0) {
             // DS not connected or disabled
             return;
         }
 
-        Alliance ourAlliance = DriverStation.getAlliance().orElse(Alliance.Blue);
+        Alliance ourAlliance = MatchState.getAlliance().orElse(Alliance.BLUE);
         activeAlliance = activeAllianceFor(matchTime, ourAlliance);
 
-        SmartDashboard.putBoolean(
-                "Can Shoot!", hubActive.getAsBoolean() || hubChange.getAsBoolean());
+        Telemetry.log("Can Shoot!", hubActive.getAsBoolean() || hubChange.getAsBoolean());
 
         double next = nextSwitchTime(matchTime);
 
@@ -145,10 +137,10 @@ public class HubState {
     }
 
     private Alliance opposite(Alliance alliance) {
-        return alliance == Alliance.Blue ? Alliance.Red : Alliance.Blue;
+        return alliance == Alliance.BLUE ? Alliance.RED : Alliance.BLUE;
     }
 
     private boolean isOurHubActive() {
-        return activeAlliance == DriverStation.getAlliance().orElse(Alliance.Blue);
+        return activeAlliance == MatchState.getAlliance().orElse(Alliance.BLUE);
     }
 }

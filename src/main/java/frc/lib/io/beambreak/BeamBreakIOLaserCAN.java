@@ -12,93 +12,93 @@
  * You should have received a copy of the GNU General Public License along with this program. If
  * not, see <https://www.gnu.org/licenses/>.
  */
-
 package frc.lib.io.beambreak;
 
-import static edu.wpi.first.units.Units.Millimeters;
+import static org.wpilib.units.Units.Millimeters;
 
+import au.grapplerobotics.LaserCan;
 import au.grapplerobotics.interfaces.LaserCanInterface;
 import au.grapplerobotics.interfaces.LaserCanInterface.Measurement;
 import au.grapplerobotics.interfaces.LaserCanInterface.RangingMode;
 import au.grapplerobotics.interfaces.LaserCanInterface.RegionOfInterest;
 import au.grapplerobotics.interfaces.LaserCanInterface.TimingBudget;
-
-import edu.wpi.first.units.measure.Distance;
-import edu.wpi.first.wpilibj.Alert;
-import edu.wpi.first.wpilibj.Alert.AlertType;
-
 import frc.lib.util.CANUpdateThread;
 import frc.lib.util.Device;
-import frc.lib.util.LaserCANConfigurator;
-
 import java.util.logging.Level;
 import java.util.logging.Logger;
+import lombok.Getter;
+import org.wpilib.units.measure.Distance;
+import org.wpilib.util.Alert;
 
 /** A beam break sensor implementation that uses a LaserCAN */
 public class BeamBreakIOLaserCAN implements BeamBreakIO {
     private static final Logger LOGGER = Logger.getLogger(BeamBreakIOLaserCAN.class.getName());
+    private final LaserCan laserCAN;
 
-    private final LaserCANConfigurator laserCAN;
+    @Getter
+    private final String name;
+
     private final Distance triggerDistance;
-
-    private final CANUpdateThread updateThread = new CANUpdateThread();
-
-    private final Alert laserCANOnWrongBusAlert;
     private final Alert disconnectedAlert;
+
+    /**
+     * Updates the laser CAN config with the update thread, logging failure to dashboard
+     * @param rangingMode
+     * @param regionOfInterest
+     * @param timingBudget
+     */
+    public void config(RangingMode rangingMode, RegionOfInterest regionOfInterest, TimingBudget timingBudget) {
+        var updateThread = new CANUpdateThread();
+        updateThread
+                .grappleCheckErrorAndRetry(() -> laserCAN.setRangingMode(rangingMode))
+                .exceptionally(e -> {
+                    LOGGER.log(Level.SEVERE, e.getMessage());
+                    return null;
+                });
+        updateThread
+                .grappleCheckErrorAndRetry(() -> laserCAN.setTimingBudget(timingBudget))
+                .exceptionally(e -> {
+                    LOGGER.log(Level.SEVERE, e.getMessage());
+                    return null;
+                });
+        updateThread
+                .grappleCheckErrorAndRetry(() -> laserCAN.setRegionOfInterest(regionOfInterest))
+                .exceptionally(e -> {
+                    LOGGER.log(Level.SEVERE, e.getMessage());
+                    return null;
+                });
+        updateThread.close();
+    }
 
     /**
      * Constructs a new {@link BeamBreakIOLaserCAN} with specified parameters and configuration.
      *
-     * @param id The CAN device ID and bus to which the sensor is connected.
+     * @param can The CAN device to which the sensor is connected.
      * @param name A human-readable name for the sensor instance.
+     * @param triggerDistance The distance at which the BeamBreak is triggered.
      * @param rangingMode The ranging mode to configure on the sensor.
      * @param regionOfInterest The region of interest setting for the sensor.
      * @param timingBudget The timing budget setting that controls measurement speed/accuracy.
      */
     public BeamBreakIOLaserCAN(
-            Device.CAN id,
+            Device.CAN can,
             String name,
             Distance triggerDistance,
             RangingMode rangingMode,
             RegionOfInterest regionOfInterest,
             TimingBudget timingBudget) {
+        this.name = name;
         this.triggerDistance = triggerDistance;
+        disconnectedAlert =
+                new Alert("LaserCAN_" + name + "_disconnect", "LaserCAN: " + name + ", Disconnected", Alert.Level.HIGH);
 
-        laserCANOnWrongBusAlert =
-                new Alert(
-                        "LaserCAN " + name + " must be wired to the RIO's CAN bus",
-                        AlertType.kError);
-        disconnectedAlert = new Alert("LaserCAN " + name + " is not connected", AlertType.kError);
+        laserCAN = new LaserCan(
+                can.canPort()
+                        .orElseThrow(() -> new IllegalArgumentException(
+                                "LaserCAN " + name + " must be on a native SystemCore CAN bus," + " got " + can.bus())),
+                can.id());
 
-        if (!id.bus().equals("rio")) {
-            laserCANOnWrongBusAlert.set(true);
-        }
-
-        laserCAN = new LaserCANConfigurator(id.id());
-
-        updateThread
-                .laserCANCheckErrorAndRetry(() -> laserCAN.setRangingMode(rangingMode))
-                .exceptionally(
-                        ex -> {
-                            LOGGER.log(Level.SEVERE, ex.toString(), ex);
-                            return null;
-                        });
-
-        updateThread
-                .laserCANCheckErrorAndRetry(() -> laserCAN.setRegionOfInterest(regionOfInterest))
-                .exceptionally(
-                        ex -> {
-                            LOGGER.log(Level.SEVERE, ex.toString(), ex);
-                            return null;
-                        });
-
-        updateThread
-                .laserCANCheckErrorAndRetry(() -> laserCAN.setTimingBudget(timingBudget))
-                .exceptionally(
-                        ex -> {
-                            LOGGER.log(Level.SEVERE, ex.toString(), ex);
-                            return null;
-                        });
+        config(rangingMode, regionOfInterest, timingBudget);
     }
 
     @Override
@@ -107,18 +107,16 @@ public class BeamBreakIOLaserCAN implements BeamBreakIO {
 
         if (measure == null) {
             disconnectedAlert.set(true);
-
             inputs.isBroken = false;
             return;
         }
 
         disconnectedAlert.set(false);
-
         if (measure.status != LaserCanInterface.LASERCAN_STATUS_VALID_MEASUREMENT) {
             inputs.isBroken = false;
             return;
         }
-
+        inputs.isConnected = true;
         inputs.isBroken = Millimeters.of(measure.distance_mm).lte(triggerDistance);
     }
 }

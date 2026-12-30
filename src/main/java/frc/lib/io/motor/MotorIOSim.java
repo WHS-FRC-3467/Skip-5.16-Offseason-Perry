@@ -15,50 +15,40 @@
 
 package frc.lib.io.motor;
 
-import edu.wpi.first.units.measure.Angle;
-import edu.wpi.first.units.measure.AngularAcceleration;
-import edu.wpi.first.units.measure.AngularVelocity;
+import org.wpilib.units.measure.Angle;
+import org.wpilib.units.measure.AngularAcceleration;
+import org.wpilib.units.measure.AngularVelocity;
 
-public interface MotorIOSim extends MotorIO {
+public interface MotorIOSim<ConfigType> extends MotorIO<ConfigType> {
     /**
-     * Setter for the simulated mechanism position, typically taken from a WPILib mechanism
-     * simulation
+     * Getter for the currently configured rotor-to-mechanism ratio. It reflects a {@link
+     * #reconfigure} call as soon as that call returns.
      *
-     * @param position The new mechanism position
+     * @return The ratio of rotor rotations to mechanism rotations
      */
-    public default void setPosition(Angle position) {}
-
-    /**
-     * Setter for the simulated mechanism velocity, typically taken from a WPILib mechanism
-     * simulation
-     *
-     * @param velocity The new mechanism velocity
-     */
-    public default void setRotorVelocity(AngularVelocity velocity) {}
+    public double getRotorToMechanismRatio();
 
     /**
-     * Setter for the simulated mechanism acceleration, typically taken from a WPILib mechanism
-     * simulation
+     * Setter for the position of the mechanism associated with this motor group, typically taken
+     * from a WPILib mechanism simulation
      *
-     * @param acceleration The new mechanism acceleration
+     * @param position The new mechanism position (in mechanism-space)
      */
-    public default void setRotorAcceleration(AngularAcceleration acceleration) {}
+    public default void setMechanismPosition(Angle position) {}
 
     /**
-     * Getter for the gear ratio to the sensor
+     * Setter for the velocity of the mechanism associated with this motor group, typically taken
+     * from a WPILib mechanism simulation
      *
-     * @return The gear ratio to the sensor
+     * @param velocity The new mechanism velocity (in mechanism-space)
      */
-    public default double getRotorToSensorRatio() {
-        return 0.0;
-    }
+    public default void setMechanismVelocity(AngularVelocity velocity) {}
 
     /**
-     * Getter for the gear ratio from the sensor to the mechanism
+     * Setter for the acceleration of the mechanism associated with this motor group, typically
+     * taken from a WPILib mechanism simulation
      *
-     * @return The gear ratio from the sensor to the mechanism
+     * @param acceleration The new mechanism acceleration (in mechanism-space)
      */
-    public default double getSensorToMechanismRatio() {
-        return 0.0;
-    }
+    public default void setMechanismAcceleration(AngularAcceleration acceleration) {}
 }

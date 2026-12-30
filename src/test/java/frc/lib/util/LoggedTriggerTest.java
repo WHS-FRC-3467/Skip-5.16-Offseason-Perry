@@ -18,57 +18,26 @@ package frc.lib.util;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
-import edu.wpi.first.hal.HAL;
-
-import org.junit.jupiter.api.AfterEach;
-import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
+import org.wpilib.command3.Scheduler;
+import org.wpilib.hardware.hal.HAL;
 
 class LoggedTriggerTest {
-
-    private boolean conditionValue = false;
-
-    @BeforeEach
-    void setup() {
-        assertTrue(HAL.initialize(500, 0)); // initialize the HAL, crash if failed
-    }
-
-    @AfterEach
-    void shutdown() {
-        // Cleanup if needed
-    }
+    private boolean condition = false;
 
     @Test
-    void testTriggerBehavior() {
-        // Create a LoggedTrigger with a simple condition
-        LoggedTrigger trigger = new LoggedTrigger("Test/Trigger", () -> conditionValue);
-
-        // Initially the condition is false
+    void followsItsConditionOncePerSchedulerRun() {
+        assertTrue(HAL.initialize());
+        LoggedTrigger trigger = new LoggedTrigger("Test/Trigger", () -> condition);
         assertFalse(trigger.getAsBoolean());
 
-        // Change the condition to true
-        conditionValue = true;
+        condition = true;
+        assertFalse(trigger.getAsBoolean(), "should only change when the scheduler runs");
+        Scheduler.getDefault().run();
         assertTrue(trigger.getAsBoolean());
 
-        // Change back to false
-        conditionValue = false;
+        condition = false;
+        Scheduler.getDefault().run();
         assertFalse(trigger.getAsBoolean());
-    }
-
-    @Test
-    void testMultiplePolls() {
-        // Create a LoggedTrigger
-        LoggedTrigger trigger = new LoggedTrigger("Test/MultiPoll", () -> conditionValue);
-
-        // Poll multiple times with same value - should work correctly
-        assertFalse(trigger.getAsBoolean());
-        assertFalse(trigger.getAsBoolean());
-        assertFalse(trigger.getAsBoolean());
-
-        // Change state
-        conditionValue = true;
-        assertTrue(trigger.getAsBoolean());
-        assertTrue(trigger.getAsBoolean());
-        assertTrue(trigger.getAsBoolean());
     }
 }

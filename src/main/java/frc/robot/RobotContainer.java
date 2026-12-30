@@ -15,34 +15,14 @@
 
 package frc.robot;
 
-import static edu.wpi.first.units.Units.Degrees;
-import static edu.wpi.first.units.Units.Inches;
-import static edu.wpi.first.units.Units.Meters;
-
-import edu.wpi.first.math.filter.Debouncer.DebounceType;
-import edu.wpi.first.math.geometry.Pose2d;
-import edu.wpi.first.math.geometry.Rotation2d;
-import edu.wpi.first.units.measure.Distance;
-import edu.wpi.first.wpilibj.DriverStation;
-import edu.wpi.first.wpilibj.RobotBase;
-import edu.wpi.first.wpilibj.RobotController;
-import edu.wpi.first.wpilibj.smartdashboard.Field2d;
-import edu.wpi.first.wpilibj.smartdashboard.SmartDashboard;
-import edu.wpi.first.wpilibj2.command.Command;
-import edu.wpi.first.wpilibj2.command.Command.InterruptionBehavior;
-import edu.wpi.first.wpilibj2.command.Commands;
-import edu.wpi.first.wpilibj2.command.button.Trigger;
+import static org.wpilib.units.Units.Seconds;
 
 import frc.lib.util.CommandXboxControllerExtended;
-import frc.lib.util.FieldUtil;
-import frc.lib.util.LoggedDashboardChooser;
 import frc.lib.util.LoggedTunableNumber;
 import frc.lib.util.PowerProfiler;
 import frc.robot.commands.DriveCommands;
-import frc.robot.commands.autos.current.BAuto;
-import frc.robot.commands.autos.current.FullNeutralAuto;
-import frc.robot.commands.autos.utils.AutoContext;
-import frc.robot.commands.autos.utils.AutoOption;
+import frc.robot.commands.FeedCommands;
+import frc.robot.commands.autos.AutoUtil;
 import frc.robot.subsystems.drive.Drive;
 import frc.robot.subsystems.drive.DriveConstants;
 import frc.robot.subsystems.indexer.Indexer;
@@ -56,521 +36,300 @@ import frc.robot.subsystems.tower.Tower;
 import frc.robot.subsystems.tower.TowerConstants;
 import frc.robot.subsystems.vision.VisionConstants;
 import frc.robot.util.RobotSim;
-
+import lombok.Getter;
 import org.littletonrobotics.junction.AutoLogOutput;
-import org.littletonrobotics.junction.Logger;
-
-import java.util.Arrays;
-import java.util.Optional;
-import java.util.Set;
+import org.wpilib.command3.Command;
+import org.wpilib.command3.Trigger;
+import org.wpilib.driverstation.RobotState;
+import org.wpilib.framework.RobotBase;
+import org.wpilib.math.filter.Debouncer.DebounceType;
+import org.wpilib.math.geometry.Pose2d;
+import org.wpilib.math.geometry.Rotation2d;
+import org.wpilib.system.RobotController;
+import org.wpilib.tunable.Tunables;
+import org.wpilib.units.measure.Distance;
 
 /**
- * Container class for the robot that holds all subsystems, controllers, and command bindings. This
- * class is responsible for:
- *
- * <ul>
- *   <li>Instantiating all subsystems
- *   <li>Configuring controller button bindings
- *   <li>Providing autonomous command selection
- *   <li>Setting up dashboard controls and telemetry
- * </ul>
+ * This class is where the bulk of the robot should be declared. Since Command-based is a
+ * "declarative" paradigm, very little robot logic should actually be handled in the {@link Robot}
+ * periodic methods (other than the scheduler calls). Instead, the structure of the robot (including
+ * subsystems, commands, and button mappings) should be declared here.
  */
 public class RobotContainer {
-    private final RobotState robotState = RobotState.getInstance();
+    private static final LoggedTunableNumber TOWER_TIMEOUT = new LoggedTunableNumber("Tower/Timeout", 0.5);
 
-    private static final LoggedTunableNumber TOWER_TIMEOUT =
-            new LoggedTunableNumber("Tower/Timeout", 0.5);
+    /** Shots outrank everything else, so other buttons cannot take a mechanism away mid-shot. */
+    private static final int SHOT_PRIORITY = Command.DEFAULT_PRIORITY + 1;
+
+    private static final double DEFAULT_DRIVE_SCALE = 0.85;
+    private static final double FIXED_SHOT_DRIVE_SCALE = 0.7;
+    private static final double FEED_DRIVE_SCALE = 0.6;
+    private static final double HUB_SHOT_DRIVE_SCALE = 0.4;
+
+    private final GlobalPoseEstimator poseEstimator = GlobalPoseEstimator.getInstance();
+    private final Targeting targeting = Targeting.getInstance();
+    private final PowerProfiler powerProfiler = PowerProfiler.getInstance();
 
     // Subsystems
     public final Drive drive;
-    public final ShooterSuperstructure shooter;
-    private final IntakeSuperstructure intake;
-    private final Indexer indexer;
-    private final Tower tower;
-    // private final ObjectDetector objectDetector;
+    final Indexer indexer;
+    final IntakeSuperstructure intake;
+    final ShooterSuperstructure shooter;
+    final Tower tower;
 
-    // Controller
-    public final CommandXboxControllerExtended controller =
-            new CommandXboxControllerExtended(0).withDeadband(0.1);
-    public final CommandXboxControllerExtended operatorController =
-            new CommandXboxControllerExtended(1).withDeadband(0.1);
+    // Controllers
+    private final CommandXboxControllerExtended controller = new CommandXboxControllerExtended(0);
+    private final CommandXboxControllerExtended operatorController = new CommandXboxControllerExtended(1);
 
-    // Dashboard inputs
+    /** The button of the shot that is running, or null. */
+    private Trigger activeShot = null;
 
-    public final LoggedDashboardChooser<AutoOption> autoChooser;
+    @Getter
+    @AutoLogOutput
+    private boolean brownoutEnabled = false;
 
-    public final Field2d autoPreviewField = new Field2d();
-    private Pose2d[] rawAutoPreviewPoses = new Pose2d[] {}; // Unflipped (blue-alliance) poses
-    public Pose2d startPose = new Pose2d(); // Initialize start pose for auto dashboard tab
-
-    /**
-     * Pre-built auto command created during disabled by the {@code autoChooser.onChange()} callback
-     * so that {@code autonomousInit()} does not need to spend ~100-200 ms constructing the routine.
-     */
-    private Command cachedAutoCommand = null;
-
-    /** A power profiler for characterizing current/power/energy draw from the battery */
-    public final PowerProfiler powerProfiler;
-
-    @AutoLogOutput public boolean brownoutEnabled = false;
+    @Getter
+    private final AutoHandler autoHandler;
 
     /** The container for the robot. Contains subsystems, IO devices, and commands. */
     public RobotContainer() {
         drive = DriveConstants.get();
-        shooter = ShooterSuperstructureConstants.get();
-        intake = IntakeSuperstructureConstants.get();
         indexer = IndexerConstants.get();
+        intake = IntakeSuperstructureConstants.get();
+        shooter = ShooterSuperstructureConstants.get();
         tower = TowerConstants.get();
         VisionConstants.create();
-        // objectDetector = ObjectDetectorConstants.get();
 
-        // Construct the power profiler and register drive/mechanisms
-        powerProfiler = new PowerProfiler();
+        configureDriverBindings();
+        configureOperatorBindings();
+        configureRumble();
+        configureDashboard();
 
-        drive.registerDrive(powerProfiler);
-        shooter.registerMechanisms(powerProfiler);
-        intake.registerMechanisms(powerProfiler);
-        indexer.registerMechanisms(powerProfiler);
-        tower.registerMechanisms(powerProfiler);
+        // Register mechanisms and generic power channels with the power profiler for logging
+        registerMechanismsAndGenerics();
 
         if (RobotBase.isSimulation()) {
-            RobotSim.getInstance().addMechanismData(drive, shooter, indexer, intake);
+            RobotSim.getInstance().addMechanismData(shooter, indexer, intake);
         }
-        AutoContext ctx =
-                AutoContext.create(drive, intake, indexer, tower, shooter, Optional.empty());
 
-        autoChooser = new LoggedDashboardChooser<>("Auto Choices");
-
-        BAuto.create(ctx, false).ifPresent(a -> autoChooser.addOption("BAuto-Left", a));
-        BAuto.create(ctx, true).ifPresent(a -> autoChooser.addOption("BAuto-Right", a));
-        FullNeutralAuto.create(ctx).ifPresent(a -> autoChooser.addOption("FullNeutralAuto", a));
-
-        SmartDashboard.putData("Auto Preview", autoPreviewField);
-
-        autoChooser.onChange(
-                auto -> {
-                    if (auto == null) {
-                        rawAutoPreviewPoses = new Pose2d[] {};
-                        autoPreviewField.getObject("path").setPoses(new Pose2d[] {});
-                        cachedAutoCommand = null;
-                        return;
-                    }
-                    var pathPoses = auto.previewPoses().toArray(Pose2d[]::new);
-                    if (pathPoses.length == 0) {
-                        rawAutoPreviewPoses = new Pose2d[] {};
-                        return;
-                    }
-                    pathPoses[0] = auto.startingPose();
-                    rawAutoPreviewPoses = pathPoses;
-
-                    // Apply alliance flip for initial preview
-                    var flippedPoses =
-                            Arrays.stream(rawAutoPreviewPoses)
-                                    .map(FieldUtil::apply)
-                                    .toArray(Pose2d[]::new);
-                    autoPreviewField.getObject("path").setPoses(flippedPoses);
-
-                    // Pre-build the auto command now (while still disabled) so that
-                    // autonomousInit() doesn't burn 100-200 ms of cycle time constructing
-                    // routines, triggers, and command objects.
-                    cachedAutoCommand = auto.command();
-                });
-
-        // autoChooser.addOption(
-        //         "Feedforward Characterization", FeedforwardCharacterizationAuto.create(ctx));
-
-        // Configure the button bindings
-        configureButtonBindings();
-        initializeDashboard();
+        autoHandler = new AutoHandler(new AutoUtil.AutoCtx(drive, indexer, intake, shooter, tower));
     }
 
-    /**
-     * Configures button bindings for the Xbox controller. Maps controller inputs to robot commands
-     * for teleop control.`
-     */
-    private void configureButtonBindings() {
+    private void configureDriverBindings() {
+        drive.setDefaultCommand(DriveCommands.joystickDrive(
+                drive,
+                () -> -controller.getLeftY() * DEFAULT_DRIVE_SCALE,
+                () -> -controller.getLeftX() * DEFAULT_DRIVE_SCALE,
+                () -> -controller.getRightX()));
 
-        // Right Trigger: Shoot/Pass
-        controller
-                .rightTrigger()
-                .whileTrue(
-                        Commands.parallel(
-                                        Commands.either(
-                                                DriveCommands.joystickDriveFacingFutureTarget(
-                                                        drive,
-                                                        () -> -controller.getLeftY() * 0.6,
-                                                        () -> -controller.getLeftX() * 0.6,
-                                                        robotState.feedLookaheadSeconds,
-                                                        false),
-                                                DriveCommands.joystickDriveFacingTarget(
-                                                        drive,
-                                                        () -> -controller.getLeftY() * 0.4,
-                                                        () -> -controller.getLeftX() * 0.4),
-                                                robotState.shouldFeed),
-                                        shooter.setShooterContinuous(),
-                                        Commands.sequence(
-                                                Commands.defer(
-                                                                () ->
-                                                                        Commands.parallel(
-                                                                                        tower
-                                                                                                .eject(),
-                                                                                        indexer
-                                                                                                .eject())
-                                                                                .withTimeout(
-                                                                                        TOWER_TIMEOUT
-                                                                                                .get())
-                                                                                .withInterruptBehavior(
-                                                                                        InterruptionBehavior
-                                                                                                .kCancelSelf),
-                                                                Set.of(tower))
-                                                        .withDeadline(
-                                                                Commands.sequence(
-                                                                        Commands.waitSeconds(0.001),
-                                                                        Commands.waitUntil(
-                                                                                shooter.readyToShootAtCurrentTarget))),
-                                                Commands.parallel(indexer.shoot(), tower.shoot())))
-                                .withInterruptBehavior(InterruptionBehavior.kCancelIncoming))
-                .onFalse(
-                        Commands.parallel(
-                                shooter.stopAndStow(), indexer.stopCommand(), tower.stopCommand()));
+        // Right trigger: shoot at the hub or feed, depending on where the robot is
+        bindShot(controller.rightTrigger(), aimedShot());
+        // X: trench shot, without vision
+        bindShot(controller.x(), fixedHubShot(FieldConstants.TRENCH_SHOT_DISTANCE, "Trench Shot"));
+        // Y: feed from the midline, without vision
+        bindShot(controller.y(), midlineFeed());
+        // A: shot with the back of the robot against the tower, without vision
+        bindShot(controller.a(), fixedHubShot(FieldConstants.Tower.TOWER_SHOT_DISTANCE, "Tower Shot"));
 
-        // Left or Right Bumper: Retract Intake
+        // Left bumper or either stick: retract intake
         controller.leftBumper().onTrue(intake.retractIntake());
-        controller.rightStick().onTrue(intake.retractIntake());
         controller.leftStick().onTrue(intake.retractIntake());
+        controller.rightStick().onTrue(intake.retractIntake());
 
+        // Right bumper: aim without shooting
         controller
                 .rightTrigger()
                 .negate()
                 .and(controller.rightBumper())
-                .whileTrue(
-                        Commands.parallel(
-                                DriveCommands.joystickDriveFacingTarget(
-                                        drive,
-                                        () -> -controller.getLeftY(),
-                                        () -> -controller.getLeftX())));
+                .whileTrue(DriveCommands.joystickDriveFacingTarget(
+                        drive, () -> -controller.getLeftY(), () -> -controller.getLeftX()));
 
-        // Left Trigger: Intake
+        // Left trigger: intake, then pull fuel back from the shooter when released
         controller
                 .leftTrigger()
                 .onTrue(intake.intake())
-                .onFalse(
-                        Commands.sequence(
-                                intake.stopRoller(),
-                                Commands.defer(
-                                                () ->
-                                                        Commands.parallel(
-                                                                        tower.eject(),
-                                                                        indexer.eject())
-                                                                .withTimeout(TOWER_TIMEOUT.get()),
-                                                Set.of(tower, indexer))
-                                        .withInterruptBehavior(InterruptionBehavior.kCancelSelf)));
+                .onFalse(Command.requiring(intake, tower, indexer)
+                        .executing(c -> {
+                            c.await(intake.stopRoller());
+                            c.await(FeedCommands.eject(tower, indexer).withTimeout(Seconds.of(TOWER_TIMEOUT.get())));
+                        })
+                        .named("Stop Intaking"));
 
-        // D-Pad Down: Unjam
+        // D-pad down: unjam
+        controller.dpadDown().whileTrue(unjam());
+
+        // Menu and view: reset heading
         controller
-                .povDown()
-                .whileTrue(Commands.parallel(intake.ejectRoller(), indexer.eject(), tower.eject()));
-
-        // Driver X: Trench Shot (No-Vision Fallback)
-        controller
-                .x()
-                .whileTrue(
-                        Commands.parallel(
-                                        DriveCommands.joystickDrive(
-                                                drive,
-                                                () -> -controller.getLeftY() * 0.7,
-                                                () -> -controller.getLeftX() * 0.7,
-                                                () -> -controller.getRightX() * 0.7),
-                                        shooter.setShooterToFixedDistance(
-                                                FieldConstants.TRENCH_SHOT_DISTANCE, false),
-                                        Commands.sequence(
-                                                Commands.defer(
-                                                        () ->
-                                                                Commands.parallel(
-                                                                                tower.eject(),
-                                                                                indexer.eject())
-                                                                        .withTimeout(0.2)
-                                                                        .withInterruptBehavior(
-                                                                                InterruptionBehavior
-                                                                                        .kCancelSelf),
-                                                        Set.of(tower)),
-                                                Commands.waitUntil(shooter.isNearGoal),
-                                                Commands.parallel(indexer.shoot(), tower.shoot())))
-                                .withInterruptBehavior(InterruptionBehavior.kCancelIncoming))
-                .onFalse(
-                        Commands.parallel(
-                                shooter.stopAndStow(), indexer.stopCommand(), tower.stopCommand()));
-
-        // Driver Y: Midline Feed/Pass (No-Vision Fallback)
-        controller
-                .y()
-                .whileTrue(
-                        Commands.parallel(
-                                        shooter.setShooterToFixedDistance(
-                                                FieldConstants.FIELD_CENTER.getMeasureX(), true),
-                                        Commands.sequence(
-                                                Commands.defer(
-                                                        () ->
-                                                                Commands.parallel(
-                                                                                tower.eject(),
-                                                                                indexer.eject())
-                                                                        .withTimeout(0.2)
-                                                                        .withInterruptBehavior(
-                                                                                InterruptionBehavior
-                                                                                        .kCancelSelf),
-                                                        Set.of(tower)),
-                                                Commands.waitUntil(shooter.isNearGoal),
-                                                Commands.parallel(indexer.shoot(), tower.shoot())))
-                                .withInterruptBehavior(InterruptionBehavior.kCancelIncoming))
-                .onFalse(
-                        Commands.parallel(
-                                shooter.stopAndStow(), indexer.stopCommand(), tower.stopCommand()));
-
-        // Driver A: Shot From Back of Robot Against Tower (No-Vision Fallback)
-        controller
-                .a()
-                .whileTrue(
-                        Commands.parallel(
-                                        DriveCommands.joystickDrive(
-                                                drive,
-                                                () -> -controller.getLeftY() * 0.7,
-                                                () -> -controller.getLeftX() * 0.7,
-                                                () -> -controller.getRightX() * 0.7),
-                                        shooter.setShooterToFixedDistance(
-                                                FieldConstants.Tower.TOWER_SHOT_DISTANCE, false),
-                                        Commands.sequence(
-                                                Commands.defer(
-                                                        () ->
-                                                                Commands.parallel(
-                                                                                tower.eject(),
-                                                                                indexer.eject())
-                                                                        .withTimeout(0.2)
-                                                                        .withInterruptBehavior(
-                                                                                InterruptionBehavior
-                                                                                        .kCancelSelf),
-                                                        Set.of(tower)),
-                                                Commands.waitUntil(shooter.isNearGoal),
-                                                Commands.parallel(indexer.shoot(), tower.shoot())))
-                                .withInterruptBehavior(InterruptionBehavior.kCancelIncoming))
-                .onFalse(
-                        Commands.parallel(
-                                shooter.stopAndStow(), indexer.stopCommand(), tower.stopCommand()));
-
-        // Driver Start and Select: Reset gyro heading
-        controller
-                .start()
-                .and(controller.back())
-                .onTrue(
-                        Commands.runOnce(
-                                () ->
-                                        robotState.resetPose(
-                                                new Pose2d(
-                                                        robotState
-                                                                .getEstimatedPose()
-                                                                .getTranslation(),
-                                                        Rotation2d.kZero))));
-
-        // Operator A: Home Hood and Intake
-        operatorController
-                .a()
-                .whileTrue(Commands.parallel(intake.homeLinear(), shooter.homeHood()));
-
-        // Operator B: Eject
-        operatorController
-                .b()
-                .whileTrue(Commands.parallel(intake.ejectRoller(), indexer.eject(), tower.eject()));
-
-        // Operator X: Retract Intake
-        operatorController.x().onTrue(intake.retractIntake());
-
-        // Operator POV Up: Trim shot power up
-        operatorController.povUp().onTrue(shooter.trimFlywheelSpeedUp());
-
-        // Operator POV Down: Trim shot power down
-        operatorController.povDown().onTrue(shooter.trimFlywheelSpeedDown());
-
-        // Operator POV Left: Toggle brownout mitigation
-        operatorController
-                .povLeft()
-                .onTrue(
-                        Commands.runOnce(
-                                () -> {
-                                    // disableAutomaticBrownoutMitigation = true;
-                                    brownoutEnabled = !brownoutEnabled;
-                                    drive.toggleBrownedOut();
-                                    indexer.toggleBrownedOut();
-                                    shooter.toggleBrownedOut();
-                                }));
-
-        // Operator Y: Manual Spinup
-        operatorController
-                .y()
-                .whileTrue(
-                        shooter.spinUpFlywheel()
-                                .withInterruptBehavior(InterruptionBehavior.kCancelSelf));
-
-        controller
-                .rightTrigger()
-                .negate()
-                .and(operatorController.y().negate())
-                .onTrue(shooter.coastFlywheels());
-
-        controller
-                .joysticksZeroed
-                .negate()
-                .and(new Trigger(DriverStation::isDisabled))
-                .whileTrue(controller.rumble(1.0).ignoringDisable(true));
-
-        new Trigger(RobotController::isBrownedOut)
-                .debounce(0.5, DebounceType.kFalling)
-                .whileTrue(controller.rumble(1.0));
-
-        // SmartDashboard.putBoolean("Browned Out!", false);
-        // new Trigger(Count.over(1.0, RobotController::isBrownedOut).greaterThanEquals(5))
-        //         .onTrue(
-        //                 Commands.runOnce(
-        //                         () -> {
-        //                             SmartDashboard.putBoolean("Browned Out!", true);
-
-        //                             if (disableAutomaticBrownoutMitigation) return;
-        //                             drive.setBrownedOut(true);
-        //                             indexer.setBrownedOut(true);
-        //                             shooter.setBrownedOut(true);
-        //                         }));
+                .menu()
+                .and(controller.view())
+                .onTrue(Command.noRequirements(c -> poseEstimator.resetPose(
+                                new Pose2d(poseEstimator.getEstimatedPose().getTranslation(), Rotation2d.ZERO)))
+                        .named("Reset Heading"));
     }
 
-    /**
-     * Initializes SmartDashboard with test commands and controls for subsystems. Adds commands to
-     * the dashboard for manual testing and debugging.
-     */
-    private void initializeDashboard() {
+    private void configureOperatorBindings() {
+        // A: home hood and intake
+        operatorController.a().whileTrue(homeIntakeAndShooter());
+        // B: unjam
+        operatorController.b().whileTrue(unjam());
+        // X: retract intake
+        operatorController.x().onTrue(intake.retractIntake());
+        // Y: spin up early
+        operatorController.y().whileTrue(shooter.spinUpFlywheel());
+        // D-pad up and down: trim shot power
+        operatorController.dpadUp().onTrue(shooter.trimFlywheelSpeedUp());
+        operatorController.dpadDown().onTrue(shooter.trimFlywheelSpeedDown());
+        // D-pad left: toggle brownout mitigation
+        operatorController
+                .dpadLeft()
+                .onTrue(Command.noRequirements(c -> {
+                            brownoutEnabled = !brownoutEnabled;
+                            drive.toggleBrownedOut();
+                            indexer.toggleBrownedOut();
+                            shooter.toggleBrownedOut();
+                        })
+                        .named("Toggle Brownout Mitigation"));
 
-        SmartDashboard.putData(
-                "Home Intake and Shooter",
-                Commands.parallel(intake.homeLinear(), shooter.homeHood()));
+        // Coast once nobody is asking for the flywheel
+        controller.rightTrigger().negate().and(operatorController.y().negate()).onTrue(shooter.coastFlywheels());
+    }
 
-        // Indexer Commands
-        SmartDashboard.putData(IndexerConstants.NAME + "/Shoot", indexer.shoot());
-        SmartDashboard.putData(IndexerConstants.NAME + "/Expel", indexer.eject());
-        SmartDashboard.putData(IndexerConstants.NAME + "/Stop", indexer.stopCommand());
+    private void configureRumble() {
+        // Sticks that are not centered while disabled would move the robot as soon as it is enabled
+        controller.joysticksZeroed.negate().and(RobotState::isDisabled).whileTrue(controller.rumble(1.0));
+        new Trigger(RobotController::isBrownedOut)
+                .debounce(Seconds.of(0.5), DebounceType.FALLING)
+                .whileTrue(controller.rumble(1.0));
+    }
 
-        // Intake Commands
-        SmartDashboard.putData(IntakeLinearConstants.NAME + "/Intake", intake.intake());
-        SmartDashboard.putData(IntakeLinearConstants.NAME + "/Retract", intake.retractIntake());
-        SmartDashboard.putData(IntakeLinearConstants.NAME + "/Coast", intake.linearCoast());
+    private void configureDashboard() {
+        Tunables.publish("Home Intake and Shooter", homeIntakeAndShooter());
 
-        // Tower Commands
-        SmartDashboard.putData(TowerConstants.NAME + "/Stop", tower.stopCommand());
-        SmartDashboard.putData(TowerConstants.NAME + "/Shoot", tower.shoot());
-        SmartDashboard.putData(TowerConstants.NAME + "/Eject", tower.eject());
+        Tunables.publish(IndexerConstants.NAME + "/Shoot", indexer.shoot());
+        Tunables.publish(IndexerConstants.NAME + "/Expel", indexer.eject());
+        Tunables.publish(IndexerConstants.NAME + "/Stop", indexer.stopCommand());
 
-        // Shooter Commands
-        SmartDashboard.putData(
-                ShooterSuperstructureConstants.NAME + "/Stop", shooter.coastFlywheels());
-        SmartDashboard.putData(
-                ShooterSuperstructureConstants.NAME + "/Shoot", shooter.setShooterContinuous());
-        SmartDashboard.putData(
-                ShooterSuperstructureConstants.NAME + "/SpinUp", shooter.spinUpFlywheel());
+        Tunables.publish(IntakeLinearConstants.NAME + "/Intake", intake.intake());
+        Tunables.publish(IntakeLinearConstants.NAME + "/Retract", intake.retractIntake());
+        Tunables.publish(IntakeLinearConstants.NAME + "/Coast", intake.linearCoast());
 
-        SmartDashboard.putData(
+        Tunables.publish(TowerConstants.NAME + "/Stop", tower.stopCommand());
+        Tunables.publish(TowerConstants.NAME + "/Shoot", tower.shoot());
+        Tunables.publish(TowerConstants.NAME + "/Eject", tower.eject());
+
+        Tunables.publish(shooter.getName() + "/Stop", shooter.coastFlywheels());
+        Tunables.publish(shooter.getName() + "/Shoot", shooter.setShooterContinuous());
+        Tunables.publish(shooter.getName() + "/SpinUp", shooter.spinUpFlywheel());
+
+        Tunables.publish(
                 "Reset Brownout Mitigation",
-                Commands.runOnce(
-                        () -> {
+                Command.noRequirements(c -> {
+                            brownoutEnabled = false;
                             drive.setBrownedOut(false);
                             indexer.setBrownedOut(false);
                             shooter.setBrownedOut(false);
-                        }));
+                        })
+                        .named("Reset Brownout Mitigation"));
     }
 
+    // -------- SHOTS --------
+
     /**
-     * Gets the selected autonomous command from the dashboard chooser.
-     *
-     * <p>Returns the pre-built command cached during the {@code autoChooser.onChange()} callback
-     * (fired while disabled) so that no expensive routine construction happens inside {@code
-     * autonomousInit()}. Falls back to building on the spot if the cache is empty.
-     *
-     * @return the autonomous command to run
+     * Runs a shot while a button is held, and stops the shooter, tower, and indexer when it is
+     * released. If another shot is already running, the button does nothing until pressed again.
      */
-    public Command getAutonomousCommand() {
-        if (cachedAutoCommand != null) {
-            // Consume the cached command so it is not reused across multiple auto enables
-            Command cmd = cachedAutoCommand;
-            cachedAutoCommand = null;
-            System.out.println("Using cached auto command");
-            return cmd;
-        }
-        // Fallback: no cached command (e.g. chooser was never changed)
-        var auto = autoChooser.get();
-        return auto != null ? auto.command() : Commands.none();
+    private void bindShot(Trigger button, Command shot) {
+        boolean[] wasPressed = {false};
+        new Trigger(() -> {
+                    boolean pressed = button.getAsBoolean();
+                    if (pressed && !wasPressed[0] && activeShot == null) {
+                        activeShot = button;
+                    } else if (!pressed && activeShot == button) {
+                        activeShot = null;
+                    }
+                    wasPressed[0] = pressed;
+                    return activeShot == button;
+                })
+                .whileTrue(shot)
+                .onFalse(stopShooting());
     }
 
-    /**
-     * Pre-builds the autonomous command for the currently selected auto option.
-     *
-     * <p>Call this when re-entering disabled (e.g. from {@code disabledInit()}) so the cache is
-     * populated for the next auto enable. Building routines while disabled avoids the 100-200 ms
-     * JVM overhead spike that occurs when constructing them inside {@code autonomousInit()}.
-     */
-    public void rebuildAutoCache() {
-        var option = autoChooser.get();
-        cachedAutoCommand = option == null ? null : option.command();
+    private Command aimedShot() {
+        return Command.requiring(drive, shooter, tower, indexer)
+                .executing(c -> {
+                    // Built per shot, because hub shots and feeds drive differently
+                    c.fork(
+                            targeting.shouldFeed.getAsBoolean()
+                                    ? DriveCommands.joystickDriveFacingFutureTarget(
+                                            drive,
+                                            () -> -controller.getLeftY() * FEED_DRIVE_SCALE,
+                                            () -> -controller.getLeftX() * FEED_DRIVE_SCALE,
+                                            targeting.feedLookaheadSeconds)
+                                    : DriveCommands.joystickDriveFacingTarget(
+                                            drive,
+                                            () -> -controller.getLeftY() * HUB_SHOT_DRIVE_SCALE,
+                                            () -> -controller.getLeftX() * HUB_SHOT_DRIVE_SCALE),
+                            shooter.setShooterContinuous());
+                    FeedCommands.feedWhenReady(
+                            c, tower, indexer, Seconds.of(TOWER_TIMEOUT.get()), shooter.readyToShootAtCurrentTarget);
+                    c.park();
+                })
+                .withPriority(SHOT_PRIORITY)
+                .named("Shoot at Target");
     }
 
-    /**
-     * Checks and displays the robot's starting pose accuracy relative to the selected autonomous
-     * path.
-     */
-    public void checkStartPose() {
+    private Command fixedHubShot(Distance distance, String name) {
+        return Command.requiring(drive, shooter, tower, indexer)
+                .executing(c -> {
+                    c.fork(
+                            DriveCommands.joystickDrive(
+                                    drive,
+                                    () -> -controller.getLeftY() * FIXED_SHOT_DRIVE_SCALE,
+                                    () -> -controller.getLeftX() * FIXED_SHOT_DRIVE_SCALE,
+                                    () -> -controller.getRightX() * FIXED_SHOT_DRIVE_SCALE),
+                            shooter.setShooterToFixedDistance(distance, false));
+                    FeedCommands.ejectThenFeedWhenReady(c, tower, indexer, shooter.isNearGoal);
+                    c.park();
+                })
+                .withPriority(SHOT_PRIORITY)
+                .named(name);
+    }
 
-        /* Starting pose checker for auto */
-        autoPreviewField.setRobotPose(robotState.getEstimatedPose());
+    private Command midlineFeed() {
+        return Command.requiring(shooter, tower, indexer)
+                .executing(c -> {
+                    c.fork(shooter.setShooterToFixedDistance(FieldConstants.FIELD_CENTER.getMeasureX(), true));
+                    FeedCommands.ejectThenFeedWhenReady(c, tower, indexer, shooter.isNearGoal);
+                    c.park();
+                })
+                .withPriority(SHOT_PRIORITY)
+                .named("Midline Feed");
+    }
 
-        try {
-            startPose = autoPreviewField.getObject("path").getPoses().get(0);
-            Logger.recordOutput("Auto/StartPose", startPose);
+    /** Has a shot's priority because it is scheduled just before the released shot is canceled. */
+    private Command stopShooting() {
+        return Command.requiring(shooter, tower, indexer)
+                .executing(c -> c.awaitAll(shooter.stopAndStow(), indexer.stopCommand(), tower.stopCommand()))
+                .withPriority(SHOT_PRIORITY)
+                .named("Stop Shooting");
+    }
 
-            autoPreviewField.getObject("startPose").setPose(startPose);
+    private Command unjam() {
+        return Command.parallel(intake.ejectRoller(), indexer.eject(), tower.eject())
+                .named("Unjam");
+    }
 
-            Distance distanceFromStartPose =
-                    Meters.of(
-                            robotState
-                                    .getEstimatedPose()
-                                    .getTranslation()
-                                    .getDistance(startPose.getTranslation()));
-            double degreesFromStartPose =
-                    Math.abs(
-                            robotState
-                                    .getEstimatedPose()
-                                    .getRotation()
-                                    .minus(startPose.getRotation())
-                                    .getDegrees());
+    private Command homeIntakeAndShooter() {
+        return Command.parallel(intake.homeLinear(), shooter.homeHood()).named("Home Intake and Shooter");
+    }
 
-            double[] startPoseArray = {
-                startPose.getX(), startPose.getY(), startPose.getRotation().getDegrees()
-            };
-            SmartDashboard.putNumberArray("Start Pose (x, y, degrees)", startPoseArray);
-
-            SmartDashboard.putNumber(
-                    "Auto Pose Check/Inches from Start",
-                    (int) Math.round(distanceFromStartPose.in(Inches) * 100.0) / 100.0);
-            SmartDashboard.putBoolean(
-                    "Auto Pose Check/Robot Position Within Tolerance",
-                    distanceFromStartPose.in(Inches)
-                            < Constants.STARTING_POSE_DRIVE_TOLERANCE.in(Inches));
-            SmartDashboard.putNumber(
-                    "Auto Pose Check/Degrees from Start",
-                    (int) Math.round(degreesFromStartPose * 100.0) / 100.0);
-            SmartDashboard.putBoolean(
-                    "Auto Pose Check/Robot Rotation Within Tolerance",
-                    degreesFromStartPose
-                            < Constants.STARTING_POSE_ROT_TOLERANCE_DEGREES.in(Degrees));
-
-        } catch (Exception e) {
-            startPose = robotState.getEstimatedPose();
-            SmartDashboard.putNumber("Auto Pose Check/Inches from Start", -1);
-            SmartDashboard.putBoolean("Auto Pose Check/Robot Position Within Tolerance", false);
-            SmartDashboard.putNumber("Auto Pose Check/Degrees from Start", -1);
-            SmartDashboard.putBoolean("Auto Pose Check/Robot Rotation Within Tolerance", false);
-        }
+    /** Register all of the subsystems' mechanisms and generic power channels. */
+    private void registerMechanismsAndGenerics() {
+        powerProfiler.setLoopPeriod(Constants.LOOP_PERIOD);
+        drive.registerModules(powerProfiler);
+        shooter.registerMechanisms(powerProfiler);
+        intake.registerMechanisms(powerProfiler);
+        indexer.registerMechanisms(powerProfiler);
+        tower.registerMechanisms(powerProfiler);
     }
 }

@@ -15,32 +15,73 @@
 
 package frc.lib.io.absoluteencoder;
 
+import static org.wpilib.units.Units.Rotations;
+
 import com.ctre.phoenix6.configs.CANcoderConfiguration;
 import com.ctre.phoenix6.sim.CANcoderSimState;
+import frc.lib.util.Device;
+import org.wpilib.system.RobotController;
+import org.wpilib.units.measure.Angle;
 
-import edu.wpi.first.units.measure.Angle;
-import edu.wpi.first.wpilibj.RobotController;
-
-import frc.lib.util.Device.CAN;
-
-public class AbsoluteEncoderIOCANCoderSim extends AbsoluteEncoderIOCANCoder
-        implements AbsoluteEncoderIOSim {
+/**
+ * Simulated hardware implementation of AbsoluteEncoderIO using CTRE CANcoder.
+ *
+ * <p>Interfaces with a CTRE CANcoder absolute magnetic encoder over the CAN bus. Provides
+ * high-resolution absolute position sensing for mechanisms like swerve modules, arms, and turrets.
+ * Uses Phoenix 6 API with signal-based updates.
+ */
+public class AbsoluteEncoderIOCANCoderSim extends AbsoluteEncoderIOCANCoder implements AbsoluteEncoderIOSim {
 
     private final CANcoderSimState simState;
 
-    public AbsoluteEncoderIOCANCoderSim(CAN id, CANcoderConfiguration configuration) {
-        super(id, configuration);
+    /** Upper bound of the absolute position range {@code [d - 1, d)}, in encoder rotations. */
+    private final double discontinuityPoint;
+
+    /**
+     * Constructs a CANcoder interface with the specified configuration and signal update rate. Use a
+     * low rate when the encoder is only monitored (e.g. a fused swerve steer CANcoder, whose
+     * position the motor reads itself).
+     *
+     * @param id CAN device identifier (ID and bus name)
+     * @param configuration CANcoder configuration including magnet offset and sensor direction
+     * @param encoderToMechanismRatio Ratio of sensor rotations to mechanism rotations. 1.0 means
+     *     the encoder is mounted directly onto the output shaft of the mechanism.
+     * @param updateFrequencyHz Update frequency of the absolute position signal, in Hz
+     */
+    public AbsoluteEncoderIOCANCoderSim(
+            Device.CAN id,
+            CANcoderConfiguration configuration,
+            double encoderToMechanismRatio,
+            double updateFrequencyHz) {
+        super(id, configuration, encoderToMechanismRatio, updateFrequencyHz);
         simState = CANCoder.getSimState();
+        discontinuityPoint = configuration.MagnetSensor.AbsoluteSensorDiscontinuityPoint;
     }
 
     @Override
     public void updateInputs(AbsoluteEncoderInputs inputs) {
         simState.setSupplyVoltage(RobotController.getBatteryVoltage());
         super.updateInputs(inputs);
+
+        /*
+         * Real hardware keeps the absolute position within [d - 1, d) encoder rotations, where d is the configured
+         * AbsoluteSensorDiscontinuityPoint, but the raw position fed to the sim is continuous (as CANcoderSimState
+         * requires), so the simulated reading can fall outside that range. Wrap it in encoder space, as the hardware
+         * does, before converting back to mechanism space.
+         */
+        double ratio = getEncoderToMechanismRatio();
+        double encoderRotations = inputs.angle.in(Rotations) * ratio;
+        double wrappedRotations = encoderRotations - Math.floor(encoderRotations - discontinuityPoint + 1.0);
+        inputs.angle = Rotations.of(wrappedRotations / ratio);
     }
 
+    /**
+     * Setter for the mechanism angle from which the encoder reading is simulated.
+     *
+     * @param angle The mechanism-space angle to simulate an encoder reading for
+     */
     @Override
-    public void setAngle(Angle angle) {
-        simState.setRawPosition(angle);
+    public void setMechanismAngle(Angle angle) {
+        simState.setRawPosition(angle.times(getEncoderToMechanismRatio()));
     }
 }

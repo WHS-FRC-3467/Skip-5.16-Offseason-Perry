@@ -15,80 +15,34 @@
 
 package frc.lib.util;
 
-import edu.wpi.first.wpilibj.smartdashboard.SmartDashboard;
+import java.util.function.DoubleSupplier;
+import org.wpilib.tunable.TunableDouble;
+import org.wpilib.tunable.Tunables;
 
 /**
- * Class for a tunable number. Gets value from dashboard regardless of tuning mode, returns default
- * if not or value not in dashboard.
+ * A number that can be changed from the dashboard even when {@link
+ * frc.robot.Constants#TUNING_MODE} is off, for values the drive team sets between matches.
  */
-public class AlwaysTunableNumber {
-
-    private static final String tableKey = "TunableNumbers";
-
-    private String key;
-    private double defaultValue;
-    private boolean hasDefault = false;
+public class AlwaysTunableNumber implements DoubleSupplier {
+    private final TunableDouble number;
 
     /**
-     * Create a new TunableNumber
+     * Creates a new AlwaysTunableNumber.
      *
-     * @param dashboardKey Key on dashboard
-     */
-    public AlwaysTunableNumber(String dashboardKey) {
-        this.key = tableKey + "/" + dashboardKey;
-    }
-
-    /**
-     * Create a new TunableNumber with the default value
-     *
-     * @param dashboardKey Key on dashboard
-     * @param defaultValue Default value
+     * @param dashboardKey key on the dashboard, under "TunableNumbers"
+     * @param defaultValue value until the dashboard changes it
      */
     public AlwaysTunableNumber(String dashboardKey, double defaultValue) {
-        this(dashboardKey);
-        setDefault(defaultValue);
+        number = Tunables.addDouble("TunableNumbers/" + dashboardKey, defaultValue);
     }
 
-    /**
-     * Set the default value of the number. The default value can only be set once.
-     *
-     * @param defaultValue The default value
-     */
-    public void setDefault(double defaultValue) {
-        if (!hasDefault) {
-            hasDefault = true;
-            this.defaultValue = defaultValue;
-            SmartDashboard.putNumber(key, SmartDashboard.getNumber(key, defaultValue));
-        }
-    }
-
-    /**
-     * Get the default value for the number that has been set
-     *
-     * @return The default value
-     */
-    public double getDefault() {
-        return defaultValue;
-    }
-
-    /**
-     * Publishes a new value. Note that the value will not be returned by {@link #get()} until the
-     * next cycle.
-     */
-    public void set(double value) {
-        SmartDashboard.putNumber(key, value);
-    }
-
-    /**
-     * Get the current value, from dashboard if available and in tuning mode.
-     *
-     * @return The current value, or 0.0 if there is no default number
-     */
+    /** Returns the current value. */
     public double get() {
-        if (!hasDefault) {
-            return 0.0;
-        } else {
-            return SmartDashboard.getNumber(key, defaultValue);
-        }
+        return number.get();
+    }
+
+    @Override
+    public double getAsDouble() {
+        return get();
     }
 }

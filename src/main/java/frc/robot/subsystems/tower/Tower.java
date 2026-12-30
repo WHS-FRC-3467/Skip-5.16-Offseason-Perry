@@ -15,23 +15,24 @@
 
 package frc.robot.subsystems.tower;
 
-import static edu.wpi.first.units.Units.Amps;
-import static edu.wpi.first.units.Units.RotationsPerSecond;
+import static org.wpilib.units.Units.Amps;
+import static org.wpilib.units.Units.RotationsPerSecond;
 
-import edu.wpi.first.wpilibj2.command.Command;
-import edu.wpi.first.wpilibj2.command.SubsystemBase;
-
-import frc.lib.mechanisms.flywheel.FlywheelMechanism;
+import com.ctre.phoenix6.configs.TalonFXConfiguration;
+import frc.lib.actuators.flywheel.FlywheelActuator;
 import frc.lib.util.LoggedTunableNumber;
-import frc.lib.util.LoggerHelper;
 import frc.lib.util.PowerProfiler;
+import org.littletonrobotics.junction.Logger;
+import org.wpilib.command3.Command;
+import org.wpilib.command3.Mechanism;
+import org.wpilib.command3.Scheduler;
 
 /**
  * Subsystem that controls the tower mechanism that transfers game pieces from the indexer to the
- * shooter. The tower can stop, idle at a slow speed to hold game pieces, or shoot at full speed.
- * Uses a flywheel mechanism for velocity control.
+ * shooter. The tower can stop (brake), shoot to feed game pieces to the shooter, or run in reverse
+ * to eject. Uses a flywheel actuator and runs shoot and eject with torque-current control.
  */
-public class Tower extends SubsystemBase {
+public class Tower implements Mechanism {
 
     private static final LoggedTunableNumber SHOOT_TORQUE_CURRENT =
             new LoggedTunableNumber(TowerConstants.NAME + "/ShootTorqueCurrent", 40.0);
@@ -39,34 +40,28 @@ public class Tower extends SubsystemBase {
     private static final LoggedTunableNumber EJECT_TORQUE_CURRENT =
             new LoggedTunableNumber(TowerConstants.NAME + "/EjectTorqueCurrent", -40.0);
 
-    private final FlywheelMechanism<?> io;
+    private final FlywheelActuator<TalonFXConfiguration> io;
 
     /**
-     * Constructs a new Tower subsystem with the specified flywheel mechanism.
+     * Constructs a new Tower subsystem with the specified flywheel actuator.
      *
-     * @param io the flywheel mechanism IO implementation for the tower
+     * @param io the flywheel actuator for the tower
      */
-    public Tower(FlywheelMechanism<?> io) {
+    public Tower(FlywheelActuator<TalonFXConfiguration> io) {
         this.io = io;
+
+        Scheduler.getDefault().addPeriodic(this::periodic);
     }
 
-    @Override
     public void periodic() {
-        LoggerHelper.recordCurrentCommand(this.getName(), this);
+        Logger.recordOutput(
+                getName() + "/Current Command",
+                getRunningCommands().stream().map(Command::name).toArray(String[]::new));
         io.periodic();
     }
 
     private void stop() {
         io.runBrake();
-    }
-
-    /**
-     * Checks if the tower is near its current velocity setpoint.
-     *
-     * @return true if the tower velocity is within tolerance of the setpoint
-     */
-    public boolean nearSetpoint() {
-        return io.getVelocityError().lte(TowerConstants.TOLERANCE);
     }
 
     /**
@@ -84,14 +79,18 @@ public class Tower extends SubsystemBase {
     }
 
     /**
-     * Creates a command to run the tower at shooting velocity to transfer game pieces to the
-     * shooter. The tower will stop when the command is interrupted or cancelled.
+     * Creates a command to run the tower forward to transfer game pieces to the shooter. The tower
+     * will stop when the command is interrupted or cancelled.
      *
-     * @return a command that runs the tower at shooting speed
+     * @return a command that runs the tower forward
      */
     public Command shoot() {
-        return this.startEnd(() -> io.runCurrent(Amps.of(SHOOT_TORQUE_CURRENT.get())), () -> stop())
-                .withName("Shoot");
+        return this.run(c -> {
+                    io.runCurrent(Amps.of(SHOOT_TORQUE_CURRENT.get()));
+                    c.park();
+                })
+                .whenCanceled(this::stop)
+                .named("Shoot");
     }
 
     /**
@@ -101,8 +100,12 @@ public class Tower extends SubsystemBase {
      * @return a command that runs the tower in reverse
      */
     public Command eject() {
-        return this.startEnd(() -> io.runCurrent(Amps.of(EJECT_TORQUE_CURRENT.get())), () -> stop())
-                .withName("Eject");
+        return this.run(c -> {
+                    io.runCurrent(Amps.of(EJECT_TORQUE_CURRENT.get()));
+                    c.park();
+                })
+                .whenCanceled(this::stop)
+                .named("Eject");
     }
 
     /**
@@ -111,10 +114,10 @@ public class Tower extends SubsystemBase {
      * @return a command that stops the tower
      */
     public Command stopCommand() {
-        return this.runOnce(() -> io.runBrake()).withName("Stop");
+        return this.run(c -> this.stop()).named("Stop Tower");
     }
 
-    /** Closes the underlying flywheel mechanism and releases resources. */
+    /** Closes the underlying flywheel actuator and releases resources. */
     public void close() {
         io.close();
     }

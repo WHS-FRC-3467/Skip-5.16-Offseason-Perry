@@ -226,8 +226,8 @@
  "generationFeatures":[],
  "codegen":{
   "root":"../../java/frc/robot/generated",
-  "genVars":true,
-  "genTrajData":true,
+  "genVars":false,
+  "genTrajData":false,
   "useChoreoLib":false
  }
 }

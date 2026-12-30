@@ -15,48 +15,43 @@
 
 package frc.robot.subsystems.shooter;
 
-import static edu.wpi.first.units.Units.Degrees;
-import static edu.wpi.first.units.Units.Meters;
-import static edu.wpi.first.units.Units.MetersPerSecond;
-import static edu.wpi.first.units.Units.RadiansPerSecond;
-import static edu.wpi.first.units.Units.Rotations;
-import static edu.wpi.first.units.Units.RotationsPerSecond;
-import static edu.wpi.first.units.Units.Watts;
+import static org.wpilib.units.Units.Degrees;
+import static org.wpilib.units.Units.Meters;
+import static org.wpilib.units.Units.MetersPerSecond;
+import static org.wpilib.units.Units.RadiansPerSecond;
+import static org.wpilib.units.Units.Rotations;
+import static org.wpilib.units.Units.RotationsPerSecond;
+import static org.wpilib.units.Units.Watts;
 
-import edu.wpi.first.math.filter.Debouncer;
-import edu.wpi.first.math.filter.Debouncer.DebounceType;
-import edu.wpi.first.math.geometry.Pose2d;
-import edu.wpi.first.math.interpolation.InterpolatingDoubleTreeMap;
-import edu.wpi.first.units.measure.Angle;
-import edu.wpi.first.units.measure.AngularVelocity;
-import edu.wpi.first.units.measure.Distance;
-import edu.wpi.first.units.measure.LinearVelocity;
-import edu.wpi.first.units.measure.Power;
-import edu.wpi.first.wpilibj2.command.Command;
-import edu.wpi.first.wpilibj2.command.Commands;
-import edu.wpi.first.wpilibj2.command.SubsystemBase;
-
+import com.ctre.phoenix6.configs.TalonFXConfiguration;
+import frc.lib.actuators.flywheel.FlywheelActuator;
+import frc.lib.actuators.rotary.RotaryActuator;
 import frc.lib.io.motor.MotorIO.PIDSlot;
-import frc.lib.mechanisms.flywheel.FlywheelMechanism;
-import frc.lib.mechanisms.rotary.RotaryMechanism;
 import frc.lib.util.AlwaysTunableNumber;
 import frc.lib.util.LoggedTrigger;
 import frc.lib.util.LoggedTunableBoolean;
 import frc.lib.util.LoggedTunableNumber;
-import frc.lib.util.LoggerHelper;
 import frc.lib.util.PowerProfiler;
-import frc.robot.RobotState;
+import frc.robot.GlobalPoseEstimator;
+import frc.robot.Targeting;
 import frc.robot.util.ShotTracker;
-
-import org.littletonrobotics.junction.Logger;
-
 import java.util.function.Supplier;
+import org.littletonrobotics.junction.Logger;
+import org.wpilib.command3.Command;
+import org.wpilib.command3.Mechanism;
+import org.wpilib.command3.Scheduler;
+import org.wpilib.math.filter.Debouncer;
+import org.wpilib.math.geometry.Pose2d;
+import org.wpilib.math.interpolation.InterpolatingDoubleTreeMap;
+import org.wpilib.units.measure.Angle;
+import org.wpilib.units.measure.AngularVelocity;
+import org.wpilib.units.measure.Distance;
+import org.wpilib.units.measure.LinearVelocity;
+import org.wpilib.units.measure.Power;
 
-public class ShooterSuperstructure extends SubsystemBase implements AutoCloseable {
-
+public class ShooterSuperstructure implements Mechanism, AutoCloseable {
     /** Distance from hub in meters -> flywheel speed in rotations per second */
-    private static final InterpolatingDoubleTreeMap hubFlywheelMap =
-            new InterpolatingDoubleTreeMap();
+    private static final InterpolatingDoubleTreeMap hubFlywheelMap = new InterpolatingDoubleTreeMap();
 
     static {
         hubFlywheelMap.put(1.8, 26.0);
@@ -70,11 +65,10 @@ public class ShooterSuperstructure extends SubsystemBase implements AutoCloseabl
     }
 
     /** Distance from feed pose in meters -> flywheel speed in rotations per second */
-    private static final InterpolatingDoubleTreeMap feedFlywheelMap =
-            new InterpolatingDoubleTreeMap();
+    private static final InterpolatingDoubleTreeMap feedFlywheelMap = new InterpolatingDoubleTreeMap();
 
     static {
-        feedFlywheelMap.put(3.35, 25.0); // 32
+        feedFlywheelMap.put(3.35, 25.0);
         feedFlywheelMap.put(4.5, 32.0);
         feedFlywheelMap.put(5.5, 35.0);
         feedFlywheelMap.put(8.0, 37.0);
@@ -94,7 +88,7 @@ public class ShooterSuperstructure extends SubsystemBase implements AutoCloseabl
         hubHoodMap.put(5.0, 21.0);
     }
 
-    /** Distance from feed pose in meters -> flywheel speed in rotations per second */
+    /** Distance from feed pose in meters -> hood angle in degrees */
     private static final InterpolatingDoubleTreeMap feedHoodMap = new InterpolatingDoubleTreeMap();
 
     static {
@@ -107,85 +101,71 @@ public class ShooterSuperstructure extends SubsystemBase implements AutoCloseabl
         feedHoodMap.put(10.0, 27.0);
     }
 
-    private final RobotState robotState = RobotState.getInstance();
+    /** How close to its goal speed the flywheel must be to shoot. */
+    private static final AngularVelocity NEAR_GOAL_TOLERANCE = RotationsPerSecond.of(2.0);
 
-    private final RotaryMechanism<?, ?> hoodIO;
-    private final FlywheelMechanism<?> flywheelIO;
+    private final GlobalPoseEstimator poseEstimator = GlobalPoseEstimator.getInstance();
+    private final Targeting targeting = Targeting.getInstance();
 
-    private final Debouncer nearGoalDebouncer = new Debouncer(0.1, DebounceType.kRising);
-    public final LoggedTrigger isNearGoal =
-            new LoggedTrigger(
-                    this.getName() + "/isNearGoal",
-                    () -> nearGoalDebouncer.calculate(isNearGoal()));
+    private final RotaryActuator<TalonFXConfiguration> hoodIO;
+    private final FlywheelActuator<TalonFXConfiguration> flywheelIO;
 
-    private final LoggedTunableBoolean tuningMode =
-            new LoggedTunableBoolean(getName() + "/Tuning/Enable", false);
+    private final LoggedTunableBoolean tuningMode = new LoggedTunableBoolean(getName() + "/Tuning/Enable", false);
     private final LoggedTunableNumber tuningFlywheelSpeedRPS =
             new LoggedTunableNumber(getName() + "/Tuning/FlywheelSpeedRPS", 0.0);
     private final LoggedTunableNumber tuningHoodAngleDegrees =
             new LoggedTunableNumber(getName() + "/Tuning/HoodAngleDegrees", 0.0);
 
-    // Default trim to apply
+    // Added to every flywheel speed, on top of the trim the operator sets during a match
     private final AlwaysTunableNumber flywheelTrimDefaultRPS =
             new AlwaysTunableNumber(getName() + "/FlywheelTrimDefaultRPS", -0.5);
-    // private final AlwaysTunableNumber flywheelTrimDefaultRPS =
-    //         new AlwaysTunableNumber(getName() + "/FlywheelTrimDefaultRPS", 0.0);
-    // How much to add or subtract on each button press
+    // How much one trim button press adds or subtracts
     private final LoggedTunableNumber flywheelTrimStepRPS =
             new LoggedTunableNumber(getName() + "/FlywheelTrimStepRPS", 0.5);
-
-    public final LoggedTrigger readyToShootAtCurrentTarget =
-            new LoggedTrigger(
-                    "RobotState/ReadyToShootAtCurrentTarget",
-                    isNearGoal.and(
-                            robotState
-                                    .shouldFeed
-                                    .and(robotState.facingFeedTarget)
-                                    .or(
-                                            robotState
-                                                    .shouldFeed
-                                                    .negate()
-                                                    .and(robotState.facingTarget))));
-
-    // User-defined trim at runtime, not including default trim
     private AngularVelocity flywheelTrim = RotationsPerSecond.zero();
 
-    // A dedicated utility helper to quantify shooter performance
-    private ShotTracker shotTracker;
     private boolean brownedOut = false;
 
-    /**
-     * Trigger for whether we are at the static shooting state (robot steadily stationary, steadily
-     * aligned to target, and shooter ready)
-     */
-    public final LoggedTrigger staticShotState =
-            new LoggedTrigger(
-                    getName() + "/StaticShotState",
-                    () -> robotState.atStaticShootingPosition.and(isNearGoal).getAsBoolean());
+    private final Debouncer nearGoalDebouncer = new Debouncer(0.1, Debouncer.DebounceType.RISING);
 
-    /**
-     * Gets the total flywheel trim to apply, including both default and user-defined runtime trim
-     *
-     * @return The total flywheel trim to apply
-     */
-    private AngularVelocity getFlywheelTrim() {
-        return RotationsPerSecond.of(flywheelTrimDefaultRPS.get()).plus(flywheelTrim);
-    }
+    /** Whether the flywheel has been near its goal speed for 0.1 s. */
+    public final LoggedTrigger isNearGoal =
+            new LoggedTrigger(getName() + "/isNearGoal", () -> nearGoalDebouncer.calculate(isFlywheelNearGoal()));
+
+    /** Whether the flywheel is up to speed and the robot is pointed at what it should shoot at. */
+    public final LoggedTrigger readyToShootAtCurrentTarget = new LoggedTrigger(
+            "RobotState/ReadyToShootAtCurrentTarget",
+            () -> isNearGoal.getAsBoolean()
+                    && (targeting.shouldFeed.getAsBoolean()
+                            ? targeting.facingFeedTarget.getAsBoolean()
+                            : targeting.facingTarget.getAsBoolean()));
+
+    /** Whether the robot is steadily stopped and lined up, with the flywheel up to speed. */
+    public final LoggedTrigger staticShotState = new LoggedTrigger(
+            getName() + "/StaticShotState",
+            () -> targeting.atStaticShootingPosition.getAsBoolean() && isNearGoal.getAsBoolean());
+
+    private final ShotTracker shotTracker;
+
+    /** Whether the hopper looks empty. See {@link ShotTracker#hopperEmpty}. */
+    public final LoggedTrigger hopperEmpty;
 
     /**
      * Constructs a new ShooterSuperstructure subsystem with the specified hood and flywheel
-     * mechanisms.
+     * actuators.
      *
-     * @param hoodIO the hood mechanism for adjusting shot angle
-     * @param flywheelIO the flywheel mechanism for spinning up shots
+     * @param hoodIO the hood actuator for adjusting shot angle
+     * @param flywheelIO the flywheel actuator for spinning up shots
      */
-    public ShooterSuperstructure(RotaryMechanism<?, ?> hoodIO, FlywheelMechanism<?> flywheelIO) {
+    public ShooterSuperstructure(
+            RotaryActuator<TalonFXConfiguration> hoodIO, FlywheelActuator<TalonFXConfiguration> flywheelIO) {
         this.hoodIO = hoodIO;
         this.flywheelIO = flywheelIO;
-        shotTracker = ShotTracker.create(this);
+        shotTracker = new ShotTracker(this);
+        hopperEmpty = shotTracker.hopperEmpty;
+        Scheduler.getDefault().addPeriodic(this::periodic);
     }
 
-    @Override
     public void periodic() {
         if (tuningMode.get()) {
             if (tuningMode.hasChanged(hashCode())
@@ -194,36 +174,34 @@ public class ShooterSuperstructure extends SubsystemBase implements AutoCloseabl
                 setFlywheelVelocity(RotationsPerSecond.of(tuningFlywheelSpeedRPS.get()));
                 setHoodPosition(Degrees.of(tuningHoodAngleDegrees.get()));
             }
-
             Logger.recordOutput(
                     getName() + "/Tuning/DistanceToTargetMeters",
-                    robotState.getDistanceToTarget().in(Meters));
+                    targeting.getDistanceToTarget().in(Meters));
         }
-        LoggerHelper.recordCurrentCommand(this.getName(), this);
-
-        flywheelIO.periodic();
-        hoodIO.periodic();
-
-        // Centralize required polling for hopper detection and ball counting logic
-        shotTracker.ballTrigger.getAsBoolean();
-        robotState.hopperEmpty.getAsBoolean();
-
-        Logger.recordOutput(getName() + "/TotalDrawWatts", getFlywheelPowerDraw().in(Watts));
 
         Logger.recordOutput(
-                getName() + "/FlywheelTrimRPS", getFlywheelTrim().in(RotationsPerSecond));
+                getName() + "/Current Command",
+                getRunningCommands().stream().map(Command::name).toArray(String[]::new));
+        flywheelIO.periodic();
+        hoodIO.periodic();
+        shotTracker.periodic();
 
+        Logger.recordOutput(
+                getName() + "/TotalDrawWatts", getFlywheelPowerDraw().in(Watts));
+        Logger.recordOutput(getName() + "/FlywheelTrimRPS", getFlywheelTrim().in(RotationsPerSecond));
         Logger.recordOutput(
                 getName() + "/DesiredFlywheelLinearVelocityMPS",
                 getDesiredFlywheelLinearVelocity().in(MetersPerSecond));
     }
 
+    private AngularVelocity getFlywheelTrim() {
+        return RotationsPerSecond.of(flywheelTrimDefaultRPS.get()).plus(flywheelTrim);
+    }
+
     private void setFlywheelVelocity(AngularVelocity velocity) {
         flywheelIO.runVelocity(
                 velocity.plus(getFlywheelTrim()),
-                brownedOut
-                        ? FlywheelConstants.BROWNOUT_MAX_ACCELERATION
-                        : FlywheelConstants.MAX_ACCELERATION,
+                brownedOut ? FlywheelConstants.BROWNOUT_MAX_ACCELERATION : FlywheelConstants.MAX_ACCELERATION,
                 PIDSlot.SLOT_0);
     }
 
@@ -231,10 +209,8 @@ public class ShooterSuperstructure extends SubsystemBase implements AutoCloseabl
         hoodIO.runUnprofiledPosition(angle, PIDSlot.SLOT_0);
     }
 
-    private boolean isNearGoal() {
-        return flywheelIO
-                .getVelocity()
-                .isNear(flywheelIO.getVelocityGoal(), RotationsPerSecond.of(2.0));
+    private boolean isFlywheelNearGoal() {
+        return flywheelIO.getVelocity().isNear(flywheelIO.getVelocityGoal(), NEAR_GOAL_TOLERANCE);
     }
 
     /**
@@ -250,48 +226,32 @@ public class ShooterSuperstructure extends SubsystemBase implements AutoCloseabl
         return flywheelIO.getLinearVelocity();
     }
 
-    private AngularVelocity getFlywheelTrimStep() {
-        return RotationsPerSecond.of(flywheelTrimStepRPS.get());
+    /** Returns the distance to look up in the shot maps, which is ahead of the robot when feeding. */
+    private double getShotDistanceMeters() {
+        Pose2d pose = targeting.shouldFeed.getAsBoolean()
+                ? poseEstimator.getFuturePose(targeting.feedLookaheadSeconds.get())
+                : poseEstimator.getEstimatedPose();
+        return targeting.getDistanceToTarget(pose.getTranslation()).in(Meters);
     }
 
     private AngularVelocity getDesiredFlywheelVelocity() {
-        boolean shouldFeedNow = robotState.shouldFeed.getAsBoolean();
-        InterpolatingDoubleTreeMap flywheelMap = shouldFeedNow ? feedFlywheelMap : hubFlywheelMap;
-
-        Pose2d pose;
-        if (shouldFeedNow) {
-            pose = robotState.getFuturePose(robotState.feedLookaheadSeconds.get());
-        } else {
-            pose = robotState.getEstimatedPose();
-        }
-
-        return RotationsPerSecond.of(
-                flywheelMap.get(robotState.getDistanceToTarget(pose.getTranslation()).in(Meters)));
+        var map = targeting.shouldFeed.getAsBoolean() ? feedFlywheelMap : hubFlywheelMap;
+        return RotationsPerSecond.of(map.get(getShotDistanceMeters()));
     }
 
+    /** Returns the flywheel surface speed a shot from here would use. */
     public LinearVelocity getDesiredFlywheelLinearVelocity() {
         return MetersPerSecond.of(
-                getDesiredFlywheelVelocity().in(RadiansPerSecond)
-                        * FlywheelConstants.FLYWHEEL_RADIUS.in(Meters));
+                getDesiredFlywheelVelocity().in(RadiansPerSecond) * FlywheelConstants.FLYWHEEL_RADIUS.in(Meters));
     }
 
     private Angle getDesiredHoodAngle() {
-        boolean shouldFeedNow = robotState.shouldFeed.getAsBoolean();
-        InterpolatingDoubleTreeMap hoodMap = shouldFeedNow ? feedHoodMap : hubHoodMap;
-
-        Pose2d pose;
-        if (shouldFeedNow) {
-            pose = robotState.getFuturePose(robotState.feedLookaheadSeconds.get());
-        } else {
-            pose = robotState.getEstimatedPose();
-        }
-
-        return Degrees.of(
-                hoodMap.get(robotState.getDistanceToTarget(pose.getTranslation()).in(Meters)));
+        var map = targeting.shouldFeed.getAsBoolean() ? feedHoodMap : hubHoodMap;
+        return Degrees.of(map.get(getShotDistanceMeters()));
     }
 
     /**
-     * Return the current power draw of the flywheel mechanism based on applied voltage and supply
+     * Return the current power draw of the flywheel actuator based on applied voltage and supply
      * current.
      */
     public Power getFlywheelPowerDraw() {
@@ -299,17 +259,17 @@ public class ShooterSuperstructure extends SubsystemBase implements AutoCloseabl
     }
 
     /**
-     * Slows the flywheel Motion Magic ramp during brownout recovery.
+     * Slows how fast the flywheel spins up, for brownout protection.
      *
-     * @param brownedOut True when the robot is actively browned out
+     * @param brownedOut true to use the slower acceleration
      */
     public void setBrownedOut(boolean brownedOut) {
         this.brownedOut = brownedOut;
     }
 
-    /** Toggles whether to use brownout-recovery motion profiles or not */
+    /** Toggles brownout protection. See {@link #setBrownedOut}. */
     public void toggleBrownedOut() {
-        this.brownedOut = !brownedOut;
+        setBrownedOut(!brownedOut);
     }
 
     /** Register the Shooter subsystem with the power profiler. */
@@ -325,114 +285,96 @@ public class ShooterSuperstructure extends SubsystemBase implements AutoCloseabl
      * @return command that sets the hood angle
      */
     public Command setHoodAngle(Angle angle) {
-        return this.runOnce(() -> setHoodPosition(angle)).withName("Set Hood Angle");
+        return this.run(c -> setHoodPosition(angle)).named("Set Hood Angle");
     }
 
     /**
-     * Creates a command to set the flywheel velocity (alternate spelling).
+     * Creates a command to set the flywheel velocity.
      *
-     * @param velocity the target angular velocity for both flywheels
+     * @param velocity the target angular velocity for the flywheel
      * @return command that sets the flywheel speed
      */
     public Command setFlywheelSpeed(AngularVelocity velocity) {
-        return this.runOnce(() -> setFlywheelVelocity(velocity)).withName("Set Flywheel Speed");
+        return this.run(c -> setFlywheelVelocity(velocity)).named("Set Flywheel Velocity");
     }
 
     public Command coastFlywheels() {
-        return this.runOnce(() -> flywheelIO.runCoast()).withName("Coast Flywheels");
+        return this.run(c -> flywheelIO.runCoast()).named("Coast Flywheels");
+    }
+
+    /** Lowers the hood and lets the flywheel coast. */
+    public Command stopAndStow() {
+        return this.run(c -> {
+                    setHoodPosition(Rotations.zero());
+                    flywheelIO.runCoast();
+                })
+                .named("Stop and Stow Shooter");
     }
 
     private Command setShooterCommand(
             Supplier<AngularVelocity> flywheelVelocity, Supplier<Angle> hoodAngle, String name) {
-        return Commands.run(
-                        () -> {
-                            setFlywheelVelocity(flywheelVelocity.get());
-                            setHoodPosition(hoodAngle.get());
-                        },
-                        this)
-                .withName(name);
-    }
-
-    public Command stopAndStow() {
-        return Commands.sequence(setHoodAngle(Rotations.zero()), coastFlywheels())
-                .withName("Stop and Stow Shooter");
+        return this.runRepeatedly(() -> {
+                    setFlywheelVelocity(flywheelVelocity.get());
+                    setHoodPosition(hoodAngle.get());
+                })
+                .named(name);
     }
 
     /**
-     * Prepares to shoot from a fixed distance by spinning up the flywheel and setting the hood
-     * angle
+     * Holds the shooter ready for a shot from a known distance, without using the robot's position.
      *
-     * @return a Command to prepare for the fixed shot
+     * @param distance distance to the target
+     * @param isFeeding true to feed, false to shoot at the hub
      */
     public Command setShooterToFixedDistance(Distance distance, boolean isFeeding) {
-        if (isFeeding) {
-            return setShooterCommand(
-                    () -> RotationsPerSecond.of(feedFlywheelMap.get(distance.in(Meters))),
-                    () -> Degrees.of(feedHoodMap.get(distance.in(Meters))),
-                    "Set Shooter to Fixed Feed Distance");
-
-        } else {
-            return setShooterCommand(
-                    () -> RotationsPerSecond.of(hubFlywheelMap.get(distance.in(Meters))),
-                    () -> Degrees.of(hubHoodMap.get(distance.in(Meters))),
-                    "Set Shooter to Fixed Hub Distance");
-        }
-    }
-
-    /**
-     * Dynamically spins up the shooter to prepare for a shot based on the robot's current position
-     * and target. Updates flywheel velocity and hood angle continuously based on distance to
-     * target. This command runs perpetually and must be interrupted or timed out to stop.
-     *
-     * @return Command that continuously updates shooter parameters for the current target
-     */
-    public Command setShooterContinuous() {
+        double meters = distance.in(Meters);
+        AngularVelocity velocity = RotationsPerSecond.of((isFeeding ? feedFlywheelMap : hubFlywheelMap).get(meters));
+        Angle hoodAngle = Degrees.of((isFeeding ? feedHoodMap : hubHoodMap).get(meters));
         return setShooterCommand(
-                this::getDesiredFlywheelVelocity, this::getDesiredHoodAngle, "Spin-Up Shooter");
+                () -> velocity,
+                () -> hoodAngle,
+                isFeeding ? "Set Shooter to Fixed Feed Distance" : "Set Shooter to Fixed Hub Distance");
     }
 
+    /** Keeps the shooter ready for a shot at the current target from wherever the robot is. */
+    public Command setShooterContinuous() {
+        return setShooterCommand(this::getDesiredFlywheelVelocity, this::getDesiredHoodAngle, "Spin-Up Shooter");
+    }
+
+    /** Like {@link #setShooterContinuous()}, but leaves the hood alone. */
     public Command spinUpFlywheel() {
-        return this.run(() -> setFlywheelVelocity(getDesiredFlywheelVelocity()))
-                .withName("Spin-Up Flywheel");
+        return this.runRepeatedly(() -> setFlywheelVelocity(getDesiredFlywheelVelocity()))
+                .named("Spin-Up Flywheel");
     }
 
-    public Command fountain() {
-        return Commands.sequence(
-                setHoodAngle(Degrees.of(24.0)), setFlywheelSpeed(RotationsPerSecond.of(10.0)));
-    }
-
+    /** Drives the hood into its lower stop, and zeroes it there when the command is canceled. */
     public Command homeHood() {
-        return Commands.sequence(this.runOnce(() -> hoodIO.runDutyCycle(-0.1, true)), this.idle())
-                .finallyDo(
-                        () -> {
-                            hoodIO.setEncoderPosition(Rotations.zero());
-                            hoodIO.runBrake();
-                        })
-                .withName("Home Hood");
+        return this.run(c -> {
+                    hoodIO.runDutyCycle(-0.1, true);
+                    c.park();
+                })
+                .whenCanceled(() -> {
+                    hoodIO.setEncoderPosition(Rotations.zero());
+                    hoodIO.runBrake();
+                })
+                .named("Home Hood");
     }
 
-    /**
-     * A blocking command that lowers the hood and waits until it is zeroed. This should be included
-     * with a timeout to compensate for possible sensor error. Primarily for use in autos.
-     */
-    public Command retractHood() {
-        return setHoodAngle(Rotations.zero())
-                .andThen(
-                        Commands.waitUntil(
-                                () -> hoodIO.getPosition().lte(HoodConstants.TOLERANCE)));
-    }
-
+    /** Raises the flywheel trim one step. Requires no mechanism, so it works while shooting. */
     public Command trimFlywheelSpeedUp() {
-        // Doesn't require subsystem to allow for trimming while shooting
-        return Commands.runOnce(() -> flywheelTrim = flywheelTrim.plus(getFlywheelTrimStep()));
+        return Command.noRequirements(
+                        c -> flywheelTrim = flywheelTrim.plus(RotationsPerSecond.of(flywheelTrimStepRPS.get())))
+                .named("Trim Flywheel Up");
     }
 
+    /** Lowers the flywheel trim one step. Requires no mechanism, so it works while shooting. */
     public Command trimFlywheelSpeedDown() {
-        // Doesn't require subsystem to allow for trimming while shooting
-        return Commands.runOnce(() -> flywheelTrim = flywheelTrim.minus(getFlywheelTrimStep()));
+        return Command.noRequirements(
+                        c -> flywheelTrim = flywheelTrim.minus(RotationsPerSecond.of(flywheelTrimStepRPS.get())))
+                .named("Trim Flywheel Down");
     }
 
-    /** Closes all underlying mechanisms and releases resources. */
+    /** Closes all underlying actuators and releases resources. */
     @Override
     public void close() {
         flywheelIO.close();

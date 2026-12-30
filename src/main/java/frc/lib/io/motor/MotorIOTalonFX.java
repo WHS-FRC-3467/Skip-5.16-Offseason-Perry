@@ -15,10 +15,10 @@
 
 package frc.lib.io.motor;
 
-import static edu.wpi.first.units.Units.Amps;
-import static edu.wpi.first.units.Units.Rotations;
-import static edu.wpi.first.units.Units.RotationsPerSecond;
-import static edu.wpi.first.units.Units.RotationsPerSecondPerSecond;
+import static org.wpilib.units.Units.Amps;
+import static org.wpilib.units.Units.Rotations;
+import static org.wpilib.units.Units.RotationsPerSecond;
+import static org.wpilib.units.Units.RotationsPerSecondPerSecond;
 
 import com.ctre.phoenix6.BaseStatusSignal;
 import com.ctre.phoenix6.CANBus;
@@ -29,31 +29,32 @@ import com.ctre.phoenix6.configs.TalonFXConfiguration;
 import com.ctre.phoenix6.controls.*;
 import com.ctre.phoenix6.hardware.TalonFX;
 import com.ctre.phoenix6.signals.MotorAlignmentValue;
-
-import edu.wpi.first.math.MathUtil;
-import edu.wpi.first.math.filter.Debouncer;
-import edu.wpi.first.units.measure.Angle;
-import edu.wpi.first.units.measure.AngularAcceleration;
-import edu.wpi.first.units.measure.AngularVelocity;
-import edu.wpi.first.units.measure.Current;
-import edu.wpi.first.units.measure.Temperature;
-import edu.wpi.first.units.measure.Voltage;
-import edu.wpi.first.wpilibj.Alert;
-import edu.wpi.first.wpilibj.Alert.AlertType;
-
 import frc.lib.util.CANUpdateThread;
 import frc.lib.util.Device;
 import frc.lib.util.PID;
-
-import java.util.logging.Level;
-import java.util.logging.Logger;
+import java.util.Optional;
+import java.util.OptionalDouble;
+import java.util.function.Consumer;
+import lombok.AccessLevel;
+import lombok.Getter;
+import org.wpilib.math.filter.Debouncer;
+import org.wpilib.math.system.DCMotor;
+import org.wpilib.units.measure.Angle;
+import org.wpilib.units.measure.AngularAcceleration;
+import org.wpilib.units.measure.AngularVelocity;
+import org.wpilib.units.measure.Current;
+import org.wpilib.units.measure.Temperature;
+import org.wpilib.units.measure.Voltage;
+import org.wpilib.util.Alert;
+import org.wpilib.util.Alert.Level;
 
 /**
  * Abstraction for a CTRE TalonFX motor implementing the {@link MotorIO} interface. Wraps motor
  * setup, control modes, telemetry polling, and error handling.
  */
-public class MotorIOTalonFX implements MotorIO {
-    private static final Logger LOGGER = Logger.getLogger(MotorIOTalonFX.class.getName());
+public class MotorIOTalonFX implements MotorIO<TalonFXConfiguration> {
+    private static final java.util.logging.Logger LOGGER =
+            java.util.logging.Logger.getLogger(MotorIOTalonFX.class.getName());
 
     public record TalonFXFollower(Device.CAN id, boolean opposesMain) {}
 
@@ -64,6 +65,7 @@ public class MotorIOTalonFX implements MotorIO {
     protected final StatusSignal<Angle> position;
     protected final StatusSignal<AngularVelocity> velocity;
     protected final StatusSignal<Voltage> supplyVoltage;
+    protected final StatusSignal<Voltage> appliedVoltage;
     protected final StatusSignal<Current> supplyCurrent;
     protected final StatusSignal<Current> torqueCurrent;
     protected final StatusSignal<Temperature> temperature;
@@ -77,13 +79,10 @@ public class MotorIOTalonFX implements MotorIO {
     protected final VoltageOut voltageControl = new VoltageOut(0).withEnableFOC(true);
     protected final TorqueCurrentFOC currentControl = new TorqueCurrentFOC(0);
     protected final DutyCycleOut dutyCycleControl = new DutyCycleOut(0).withEnableFOC(true);
-    protected final MotionMagicTorqueCurrentFOC positionControl =
-            new MotionMagicTorqueCurrentFOC(0);
-    protected final PositionTorqueCurrentFOC unprofiledPositionControl =
-            new PositionTorqueCurrentFOC(0);
+    protected final MotionMagicTorqueCurrentFOC positionControl = new MotionMagicTorqueCurrentFOC(0);
+    protected final PositionTorqueCurrentFOC unprofiledPositionControl = new PositionTorqueCurrentFOC(0);
     protected final VelocityTorqueCurrentFOC velocityControl = new VelocityTorqueCurrentFOC(0);
-    protected final MotionMagicVelocityTorqueCurrentFOC mmVelocityControl =
-            new MotionMagicVelocityTorqueCurrentFOC(0);
+    protected final MotionMagicVelocityTorqueCurrentFOC mmVelocityControl = new MotionMagicVelocityTorqueCurrentFOC(0);
 
     private final CANUpdateThread updateThread = new CANUpdateThread();
     private final Alert[] followerOnWrongBusAlert;
@@ -94,43 +93,77 @@ public class MotorIOTalonFX implements MotorIO {
     protected volatile Angle goalPosition = Rotations.of(0.0);
     protected volatile AngularVelocity goalVelocity = RotationsPerSecond.zero();
 
-    // Caches for last-applied Motion Magic parameters (NaN = never applied)
-    private double lastAppliedMmCruiseVelocity = Double.NaN;
-    private double lastAppliedMmAcceleration = Double.NaN;
-    private double lastRequestedMmCruiseVelocity = Double.NaN;
-    private double lastRequestedMmAcceleration = Double.NaN;
+    // Motor parameters for use in PowerProfiler, sim, and other calculations
+    @Getter(AccessLevel.PROTECTED)
+    private int numberOfMotors;
+
+    @Getter(AccessLevel.PROTECTED)
+    private volatile double rotorToSensorRatio;
+
+    @Getter(AccessLevel.PROTECTED)
+    private volatile double sensorToMechanismRatio;
+
+    @Getter(AccessLevel.PROTECTED)
+    private volatile double rotorToMechanismRatio;
+
+    @Getter(AccessLevel.PROTECTED)
+    private OptionalDouble motorTorqueConstant;
+
+    // Caches for last-requested Motion Magic parameters
+    private double lastRequestedMmCruiseVelocity;
+    private double lastRequestedMmAcceleration;
 
     /**
-     * Constructs and initializes a TalonFX motor.
+     * Constructs and initializes a real TalonFX motor without a motor model, thereby disabling
+     * certain diagnostics afforded by {@link frc.lib.util.PowerProfiler}.
      *
      * @param name The name of the motor(s)
-     * @param config Configuration to apply to the motor(s)
+     * @param config Configuration to apply to the motor(s), including the rotor-to-mechanism ratio
      * @param main CAN ID of the main motor
-     * @param followerData Configuration data for the follower(s)
+     * @param followerData Configuration data for the follower(s), with numMotors = followerLength +
+     *     1
+     */
+    public MotorIOTalonFX(String name, TalonFXConfiguration config, Device.CAN main, TalonFXFollower... followerData) {
+        this(name, Optional.empty(), config, main, followerData);
+    }
+
+    /**
+     * Constructs and initializes a real TalonFX motor with a motor model, thereby enabling certain
+     * diagnostics afforded by {@link frc.lib.util.PowerProfiler}.
+     *
+     * @param name The name of the motor(s)
+     * @param motorModel The bare (i.e. ungeared) qty 1 {@link DCMotor} object containing the
+     *     actuator's performance characteristics, often constructed through DCMotor.getX(1). For
+     *     example, DCMotor.getKrakenX60Foc(1).
+     * @param config Configuration to apply to the motor(s), including the rotor-to-mechanism ratio
+     * @param main CAN ID of the main motor
+     * @param followerData Configuration data for the follower(s), with numMotors = followerLength +
+     *     1
      */
     public MotorIOTalonFX(
             String name,
+            DCMotor motorModel,
             TalonFXConfiguration config,
             Device.CAN main,
             TalonFXFollower... followerData) {
-        currentConfig = config;
-        lastAppliedMmCruiseVelocity = config.MotionMagic.MotionMagicCruiseVelocity;
-        lastAppliedMmAcceleration = config.MotionMagic.MotionMagicAcceleration;
-        lastRequestedMmCruiseVelocity = lastAppliedMmCruiseVelocity;
-        lastRequestedMmAcceleration = lastAppliedMmAcceleration;
+        this(name, Optional.of(motorModel), config, main, followerData);
+    }
+
+    private MotorIOTalonFX(
+            String name,
+            Optional<DCMotor> motorModel,
+            TalonFXConfiguration config,
+            Device.CAN main,
+            TalonFXFollower... followerData) {
+        currentConfig = config.clone();
+        lastRequestedMmCruiseVelocity = currentConfig.MotionMagic.MotionMagicCruiseVelocity;
+        lastRequestedMmAcceleration = currentConfig.MotionMagic.MotionMagicAcceleration;
 
         motor = new TalonFX(main.id(), new CANBus(main.bus()));
-        updateThread
-                .ctreCheckErrorAndRetry(() -> motor.getConfigurator().apply(config))
-                .exceptionally(
-                        ex -> {
-                            LOGGER.log(Level.SEVERE, ex.toString(), ex);
-                            return null;
-                        });
 
         // Initialize lists
         disconnectAlerts = new Alert[followerData.length + 1];
-        disconnectAlerts[0] = new Alert(name + " is disconnected!", AlertType.kError);
+        disconnectAlerts[0] = new Alert("motor_" + name + "_disconnect", name + " is disconnected!", Level.HIGH);
 
         disconnectDebouncers = new Debouncer[followerData.length + 1];
         disconnectDebouncers[0] = new Debouncer(0.5);
@@ -139,69 +172,104 @@ public class MotorIOTalonFX implements MotorIO {
         followers = new TalonFX[followerData.length];
 
         for (int i = 0; i < followerData.length; i++) {
-            disconnectAlerts[i + 1] =
-                    new Alert(name + " follower " + i + " is disconnected!", AlertType.kError);
+            disconnectAlerts[i + 1] = new Alert(
+                    "motor_" + name + "_follower_" + i + "_disconnect",
+                    name + " follower " + i + " is disconnected!",
+                    Level.HIGH);
             disconnectDebouncers[i + 1] = new Debouncer(0.5);
 
             Device.CAN id = followerData[i].id();
 
             if (!id.bus().equals(main.bus())) {
-                followerOnWrongBusAlert[i] =
-                        new Alert(
-                                name + " follower " + i + " is on a different CAN bus than main!",
-                                AlertType.kError);
+                followerOnWrongBusAlert[i] = new Alert(
+                        "motor_" + name + "_follower_" + i + "_wrong_bus",
+                        name + " follower " + i + " is on a different CAN bus than main!",
+                        Level.HIGH);
                 followerOnWrongBusAlert[i].set(true);
             }
 
             followers[i] = new TalonFX(id.id(), new CANBus(id.bus()));
 
             TalonFX follower = followers[i];
-            updateThread
-                    .ctreCheckErrorAndRetry(() -> follower.getConfigurator().apply(config))
-                    .exceptionally(
-                            ex -> {
-                                LOGGER.log(Level.SEVERE, ex.toString(), ex);
-                                return null;
-                            });
-            follower.setControl(
-                    new Follower(
-                            main.id(),
-                            followerData[i].opposesMain()
-                                    ? MotorAlignmentValue.Opposed
-                                    : MotorAlignmentValue.Aligned));
+            follower.setControl(new Follower(
+                    main.id(),
+                    followerData[i].opposesMain() ? MotorAlignmentValue.Opposed : MotorAlignmentValue.Aligned));
         }
 
-        position = motor.getPosition();
-        velocity = motor.getVelocity();
-        supplyVoltage = motor.getSupplyVoltage();
-        supplyCurrent = motor.getSupplyCurrent();
-        torqueCurrent = motor.getTorqueCurrent();
-        temperature = motor.getDeviceTemp();
-        closedLoopError = motor.getClosedLoopError();
-        closedLoopReference = motor.getClosedLoopReference();
-        closedLoopReferenceSlope = motor.getClosedLoopReferenceSlope();
+        // Use the bare, unreduced motor Kt. Motor count and gearing are applied separately
+        // by the profiler using getNumberOfMotors() and getRotorToMechanismRatio()
+        setMotorParameters(
+                followers.length + 1,
+                config.Feedback.RotorToSensorRatio,
+                config.Feedback.SensorToMechanismRatio,
+                motorModel.isPresent() ? OptionalDouble.of(motorModel.get().Kt) : OptionalDouble.empty());
+
+        position = motor.getPosition(false);
+        velocity = motor.getVelocity(false);
+        supplyVoltage = motor.getSupplyVoltage(false);
+        appliedVoltage = motor.getMotorVoltage(false);
+        supplyCurrent = motor.getSupplyCurrent(false);
+        torqueCurrent = motor.getTorqueCurrent(false);
+        temperature = motor.getDeviceTemp(false);
+        closedLoopError = motor.getClosedLoopError(false);
+        closedLoopReference = motor.getClosedLoopReference(false);
+        closedLoopReferenceSlope = motor.getClosedLoopReferenceSlope(false);
+
+        // Queued before the signal setup below, which can take seconds: until its config lands the motor
+        // has no gains, gear ratio or configured current limits
+        applyCurrentConfig();
 
         updateThread
-                .ctreCheckErrorAndRetry(
-                        () ->
-                                BaseStatusSignal.setUpdateFrequencyForAll(
-                                        100.0,
-                                        position,
-                                        velocity,
-                                        supplyVoltage,
-                                        supplyCurrent,
-                                        torqueCurrent,
-                                        temperature,
-                                        closedLoopError,
-                                        closedLoopReference,
-                                        closedLoopReferenceSlope))
-                .exceptionally(
-                        ex -> {
-                            LOGGER.log(Level.SEVERE, ex.toString(), ex);
-                            return null;
-                        });
+                .ctreCheckErrorAndRetry(() -> BaseStatusSignal.setUpdateFrequencyForAll(
+                        100.0,
+                        position,
+                        velocity,
+                        supplyVoltage,
+                        appliedVoltage,
+                        supplyCurrent,
+                        torqueCurrent,
+                        temperature,
+                        closedLoopError,
+                        closedLoopReference,
+                        closedLoopReferenceSlope))
+                .exceptionally(ex -> {
+                    LOGGER.log(java.util.logging.Level.SEVERE, ex.toString(), ex);
+                    return null;
+                });
 
-        motor.optimizeBusUtilization(0, 1.0);
+        // Queued after the update frequencies above so the signals it keeps are already set
+        updateThread
+                .ctreCheckErrorAndRetry(() -> motor.optimizeBusUtilization(0, 1.0))
+                .exceptionally(ex -> {
+                    LOGGER.log(java.util.logging.Level.SEVERE, ex.toString(), ex);
+                    return null;
+                });
+    }
+
+    /**
+     * Returns the main motor's position signal (in mechanism units) so that a high-frequency
+     * odometry thread can sample it. The caller owns that signal: do not refresh it from the robot
+     * loop.
+     *
+     * @return the position status signal
+     */
+    public StatusSignal<Angle> getOdometryPositionSignal() {
+        return motor.getPosition();
+    }
+
+    /**
+     * Raises (or lowers) the CAN update frequency of the position signal. Queued behind the
+     * constructor's own frequency configuration so that this call is the one that sticks.
+     *
+     * @param frequencyHz the new update frequency
+     */
+    public void setPositionUpdateFrequency(double frequencyHz) {
+        updateThread
+                .ctreCheckErrorAndRetry(() -> motor.getPosition().setUpdateFrequency(frequencyHz))
+                .exceptionally(ex -> {
+                    LOGGER.log(java.util.logging.Level.SEVERE, ex.toString(), ex);
+                    return null;
+                });
     }
 
     /**
@@ -270,38 +338,70 @@ public class MotorIOTalonFX implements MotorIO {
         return ControlType.COAST;
     }
 
+    private void applyCurrentConfig() {
+        // Clone the current config to avoid data race when applying async
+        TalonFXConfiguration configClone = currentConfig.clone();
+
+        updateThread
+                .ctreCheckErrorAndRetry(() -> {
+                    StatusCode status = motor.getConfigurator().apply(configClone.clone());
+                    if (!status.isOK()) {
+                        return status;
+                    }
+
+                    for (TalonFX follower : followers) {
+                        status = follower.getConfigurator().apply(configClone.clone());
+                        if (!status.isOK()) {
+                            return status;
+                        }
+                    }
+
+                    return StatusCode.OK;
+                })
+                .exceptionally(ex -> {
+                    LOGGER.log(java.util.logging.Level.SEVERE, ex.toString(), ex);
+                    return null;
+                });
+    }
+
     /**
-     * Updates the passed-in MotorInputs structure with the latest sensor readings.
+     * Updates the passed-in MotorIOInputs structure with the latest sensor readings.
      *
      * @param inputs Motor input structure to populate.
      */
     @Override
-    public void updateInputs(MotorInputs inputs) {
-        inputs.connected =
-                BaseStatusSignal.refreshAll(
-                                position,
-                                velocity,
-                                supplyVoltage,
-                                supplyCurrent,
-                                torqueCurrent,
-                                temperature,
-                                closedLoopError,
-                                closedLoopReference,
-                                closedLoopReferenceSlope)
-                        .isOK();
+    public void updateInputs(MotorIOInputs inputs) {
+        inputs.connected = BaseStatusSignal.refreshAll(
+                        position,
+                        velocity,
+                        supplyVoltage,
+                        appliedVoltage,
+                        supplyCurrent,
+                        torqueCurrent,
+                        temperature,
+                        closedLoopError,
+                        closedLoopReference,
+                        closedLoopReferenceSlope)
+                .isOK();
 
         disconnectAlerts[0].set(disconnectDebouncers[0].calculate(!inputs.connected));
         for (int i = 0; i < followers.length; i++) {
-            disconnectAlerts[i + 1].set(
-                    disconnectDebouncers[i + 1].calculate(!followers[i].isConnected()));
+            disconnectAlerts[i + 1].set(disconnectDebouncers[i + 1].calculate(!followers[i].isConnected()));
         }
 
         inputs.position = position.getValue();
         inputs.velocity = velocity.getValue();
-        inputs.appliedVoltage = supplyVoltage.getValue();
+        inputs.supplyVoltage = supplyVoltage.getValue();
+        inputs.appliedVoltage = appliedVoltage.getValue();
         inputs.supplyCurrent = supplyCurrent.getValue();
         inputs.torqueCurrent = torqueCurrent.getValue();
         inputs.temperature = temperature.getValue();
+        inputs.numberOfMotors = numberOfMotors;
+        inputs.rotorToSensorRatio = rotorToSensorRatio;
+        inputs.sensorToMechanismRatio = sensorToMechanismRatio;
+        inputs.rotorToMechanismRatio = rotorToMechanismRatio;
+        inputs.motorTorqueConstant = motorTorqueConstant.isPresent() ? motorTorqueConstant.getAsDouble() : -1.0;
+        inputs.effectiveCurrentLimit = getEffectiveCurrentLimit();
 
         // Interpret control-loop status signals conditionally based on current mode
         Double closedLoopErrorValue = closedLoopError.getValue();
@@ -311,13 +411,11 @@ public class MotorIOTalonFX implements MotorIO {
         boolean isRunningMotionMagic = isRunningMotionMagic();
         boolean isRunningVelocityControl = isRunningVelocityControl();
 
-        inputs.positionError =
-                isRunningPositionControl ? Rotations.of(closedLoopErrorValue) : Rotations.zero();
+        inputs.positionError = isRunningPositionControl ? Rotations.of(closedLoopErrorValue) : Rotations.zero();
 
-        inputs.activeTrajectoryPosition =
-                isRunningPositionControl && isRunningMotionMagic
-                        ? Rotations.of(closedLoopTargetValue)
-                        : Rotations.zero();
+        inputs.activeTrajectoryPosition = isRunningPositionControl && isRunningMotionMagic
+                ? Rotations.of(closedLoopTargetValue)
+                : Rotations.zero();
 
         inputs.goalPosition = isRunningPositionControl ? goalPosition : Rotations.zero();
         inputs.goalVelocity = isRunningVelocityControl ? goalVelocity : RotationsPerSecond.zero();
@@ -327,8 +425,7 @@ public class MotorIOTalonFX implements MotorIO {
             inputs.activeTrajectoryVelocity = RotationsPerSecond.of(closedLoopTargetValue);
         } else if (isRunningPositionControl && isRunningMotionMagic) {
             var targetVelocity = closedLoopReferenceSlope.getValue();
-            inputs.velocityError =
-                    RotationsPerSecond.of(targetVelocity - inputs.velocity.in(RotationsPerSecond));
+            inputs.velocityError = RotationsPerSecond.of(targetVelocity - inputs.velocity.in(RotationsPerSecond));
             inputs.activeTrajectoryVelocity = RotationsPerSecond.of(targetVelocity);
         } else {
             inputs.velocityError = RotationsPerSecond.zero();
@@ -336,6 +433,19 @@ public class MotorIOTalonFX implements MotorIO {
         }
 
         inputs.controlType = getCurrentControlType();
+    }
+
+    /** Returns the lowest of the stator and torque current limits */
+    protected double getEffectiveCurrentLimit() {
+        double minTorqueCurrentLimit = Math.min(
+                Math.abs(currentConfig.TorqueCurrent.PeakForwardTorqueCurrent),
+                Math.abs(currentConfig.TorqueCurrent.PeakReverseTorqueCurrent));
+
+        if (!currentConfig.CurrentLimits.StatorCurrentLimitEnable) {
+            return minTorqueCurrentLimit;
+        }
+
+        return Math.min(currentConfig.CurrentLimits.StatorCurrentLimit, minTorqueCurrentLimit);
     }
 
     /** Sets the motor to coast mode. */
@@ -378,7 +488,7 @@ public class MotorIOTalonFX implements MotorIO {
      */
     @Override
     public void runCurrent(Current current, double dutyCycle) {
-        double dutyCyclePercent = MathUtil.clamp(dutyCycle, 0.0, 1.0);
+        double dutyCyclePercent = Math.clamp(dutyCycle, 0.0, 1.0);
         motor.setControl(currentControl.withOutput(current).withMaxAbsDutyCycle(dutyCyclePercent));
     }
 
@@ -389,11 +499,8 @@ public class MotorIOTalonFX implements MotorIO {
      */
     @Override
     public void runDutyCycle(double dutyCycle, boolean ignoringSoftLimits) {
-        double dutyCyclePercent = MathUtil.clamp(dutyCycle, -1.0, 1.0);
-        motor.setControl(
-                dutyCycleControl
-                        .withOutput(dutyCyclePercent)
-                        .withIgnoreSoftwareLimits(ignoringSoftLimits));
+        double dutyCyclePercent = Math.clamp(dutyCycle, -1.0, 1.0);
+        motor.setControl(dutyCycleControl.withOutput(dutyCyclePercent).withIgnoreSoftwareLimits(ignoringSoftLimits));
     }
 
     /**
@@ -419,10 +526,7 @@ public class MotorIOTalonFX implements MotorIO {
      */
     @Override
     public void runPosition(
-            Angle position,
-            PIDSlot slot,
-            AngularVelocity cruiseVelocity,
-            AngularAcceleration acceleration) {
+            Angle position, PIDSlot slot, AngularVelocity cruiseVelocity, AngularAcceleration acceleration) {
         double newCruise = cruiseVelocity.in(RotationsPerSecond);
         double newAccel = acceleration.in(RotationsPerSecondPerSecond);
 
@@ -465,8 +569,7 @@ public class MotorIOTalonFX implements MotorIO {
      * @param slot PID slot index.
      */
     @Override
-    public void runVelocity(
-            AngularVelocity velocity, AngularAcceleration acceleration, PIDSlot slot) {
+    public void runVelocity(AngularVelocity velocity, AngularAcceleration acceleration, PIDSlot slot) {
         double newAccel = acceleration.in(RotationsPerSecondPerSecond);
 
         queueMotionMagicConfigUpdate(lastRequestedMmCruiseVelocity, newAccel);
@@ -475,50 +578,34 @@ public class MotorIOTalonFX implements MotorIO {
         motor.setControl(mmVelocityControl.withVelocity(velocity).withSlot(slot.getNum()));
     }
 
+    /**
+     * Sets the motor's internal encoder to interpret the current mechanism position as "position".
+     * For example, if you call MotorIOTalonFX.setEncoderPosition(Rotations.of(0.0)), the motor's
+     * internal encoder will read the current mechanism position as zero.
+     *
+     * @param position The new encoder reading for the current mechanism position.
+     */
     @Override
     public void setEncoderPosition(Angle position) {
-        motor.setPosition(position);
+        updateThread.ctreCheckErrorAndRetry(() -> motor.setPosition(position)).exceptionally(ex -> {
+            LOGGER.log(java.util.logging.Level.SEVERE, ex.toString(), ex);
+            return null;
+        });
     }
 
     @Override
     public void setSupplyCurrentLimit(Current currentLimit) {
         double currentLimitAmps = Math.abs(currentLimit.in(Amps));
-        currentConfig.CurrentLimits.SupplyCurrentLimitEnable = true;
-        currentConfig.CurrentLimits.SupplyCurrentLimit = currentLimitAmps;
-        currentConfig.CurrentLimits.SupplyCurrentLowerLimit = currentLimitAmps;
 
-        updateThread
-                .ctreCheckErrorAndRetry(
-                        () -> {
-                            StatusCode status = motor.getConfigurator().apply(currentConfig);
-                            if (!status.isOK()) {
-                                return status;
-                            }
-
-                            for (TalonFX follower : followers) {
-                                status = follower.getConfigurator().apply(currentConfig);
-                                if (!status.isOK()) {
-                                    return status;
-                                }
-                            }
-
-                            return StatusCode.OK;
-                        })
-                .exceptionally(
-                        ex -> {
-                            LOGGER.log(Level.SEVERE, ex.toString(), ex);
-                            return null;
-                        });
-    }
-
-    @Override
-    public int getNumberOfMotors() {
-        return followers.length + 1;
+        reconfigure(c -> {
+            c.CurrentLimits.SupplyCurrentLimitEnable = true;
+            c.CurrentLimits.SupplyCurrentLimit = currentLimitAmps;
+            c.CurrentLimits.SupplyCurrentLowerLimit = currentLimitAmps;
+        });
     }
 
     private void queueMotionMagicConfigUpdate(double cruiseVelocity, double acceleration) {
-        if (cruiseVelocity == lastRequestedMmCruiseVelocity
-                && acceleration == lastRequestedMmAcceleration) {
+        if (cruiseVelocity == lastRequestedMmCruiseVelocity && acceleration == lastRequestedMmAcceleration) {
             return;
         }
 
@@ -533,79 +620,41 @@ public class MotorIOTalonFX implements MotorIO {
 
         updateThread
                 .ctreCheckErrorAndRetry(() -> motor.getConfigurator().apply(mmConfig, 0.05))
-                .thenRun(
-                        () -> {
-                            lastAppliedMmCruiseVelocity = cruiseVelocity;
-                            lastAppliedMmAcceleration = acceleration;
-                        })
-                .exceptionally(
-                        ex -> {
-                            LOGGER.log(
-                                    Level.WARNING,
-                                    "Failed to apply MotionMagic config asynchronously",
-                                    ex);
-                            return null;
-                        });
+                .exceptionally(ex -> {
+                    LOGGER.log(
+                            java.util.logging.Level.WARNING, "Failed to apply MotionMagic config asynchronously", ex);
+                    return null;
+                });
     }
 
     private void setPIDSlot0(PID pid) {
-        currentConfig
-                .Slot0
-                .withKP(pid.P())
+        reconfigure(c -> c.Slot0.withKP(pid.P())
                 .withKI(pid.I())
                 .withKD(pid.D())
                 .withKA(pid.A())
                 .withKV(pid.V())
                 .withKG(pid.G())
-                .withKS(pid.S());
-
-        updateThread
-                .ctreCheckErrorAndRetry(() -> motor.getConfigurator().apply(currentConfig))
-                .exceptionally(
-                        ex -> {
-                            LOGGER.log(Level.SEVERE, ex.toString(), ex);
-                            return null;
-                        });
+                .withKS(pid.S()));
     }
 
     private void setPIDSlot1(PID pid) {
-        currentConfig
-                .Slot1
-                .withKP(pid.P())
+        reconfigure(c -> c.Slot1.withKP(pid.P())
                 .withKI(pid.I())
                 .withKD(pid.D())
                 .withKA(pid.A())
                 .withKV(pid.V())
                 .withKG(pid.G())
-                .withKS(pid.S());
-
-        updateThread
-                .ctreCheckErrorAndRetry(() -> motor.getConfigurator().apply(currentConfig))
-                .exceptionally(
-                        ex -> {
-                            LOGGER.log(Level.SEVERE, ex.toString(), ex);
-                            return null;
-                        });
+                .withKS(pid.S()));
     }
 
     private void setPIDSlot2(PID pid) {
-        currentConfig
-                .Slot2
-                .withKP(pid.P())
+        reconfigure(c -> c.Slot2.withKP(pid.P())
                 .withKI(pid.I())
                 .withKD(pid.D())
                 .withKA(pid.A())
                 .withKV(pid.V())
                 .withKG(pid.G())
-                .withKS(pid.S());
-
-        updateThread
-                .ctreCheckErrorAndRetry(() -> motor.getConfigurator().apply(currentConfig))
-                .exceptionally(
-                        ex -> {
-                            LOGGER.log(Level.SEVERE, ex.toString(), ex);
-                            return null;
-                        });
+                .withKS(pid.S()));
     }
 
     @Override
@@ -615,6 +664,45 @@ public class MotorIOTalonFX implements MotorIO {
             case SLOT_1 -> setPIDSlot1(pid);
             case SLOT_2 -> setPIDSlot2(pid);
         }
+    }
+
+    @Override
+    public void reconfigure(Consumer<TalonFXConfiguration> modifier) {
+        modifier.accept(currentConfig);
+
+        lastRequestedMmCruiseVelocity = currentConfig.MotionMagic.MotionMagicCruiseVelocity;
+        lastRequestedMmAcceleration = currentConfig.MotionMagic.MotionMagicAcceleration;
+        updateMotorRatios(currentConfig.Feedback.RotorToSensorRatio, currentConfig.Feedback.SensorToMechanismRatio);
+
+        applyCurrentConfig();
+    }
+
+    /**
+     * Sets the motor's operating parameters, including the number of motors, rotor-to-sensor ratio,
+     * sensor-to-mechanism ratio, and optional motor torque constant.
+     *
+     * @param numberOfMotors Number of motors associated with this motor object (leader + all
+     *     followers)
+     * @param rotorToSensorRatio Sets the ratio of rotor rotations to the motor's internal encoder
+     *     rotations
+     * @param sensorToMechanismRatio Sets the ratio of the motor's internal encoder rotations to
+     *     mechanism rotations
+     * @param motorTorqueConstant Optional motor torque constant Kt ((N*m)/A)
+     */
+    private void setMotorParameters(
+            int numberOfMotors,
+            double rotorToSensorRatio,
+            double sensorToMechanismRatio,
+            OptionalDouble motorTorqueConstant) {
+        this.numberOfMotors = numberOfMotors;
+        this.motorTorqueConstant = motorTorqueConstant;
+        updateMotorRatios(rotorToSensorRatio, sensorToMechanismRatio);
+    }
+
+    private void updateMotorRatios(double rotorToSensorRatio, double sensorToMechanismRatio) {
+        this.rotorToSensorRatio = rotorToSensorRatio;
+        this.sensorToMechanismRatio = sensorToMechanismRatio;
+        this.rotorToMechanismRatio = rotorToSensorRatio * sensorToMechanismRatio;
     }
 
     @Override
